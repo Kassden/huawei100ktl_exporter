@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from datetime import datetime, timezone
 import argparse
 import json
 import os
@@ -54,7 +55,9 @@ class DtuWatchdog:
 
     def evaluate(self) -> Dict[str, object]:
         gateway = self.check_command(["ping", "-c", "1", "-W", "5", self.config.gateway_ip])
-        internet_ping = self.check_command(["ping", "-c", "1", "-W", "5", "1.1.1.1"])
+        internet_result = self.run_command(["ping", "-c", "1", "-W", "5", "1.1.1.1"], 10)
+        internet_ping = internet_result.returncode == 0
+        network_evidence_valid = internet_result.returncode in (0, 1)
         cloud_reachable = None
         if self.config.cloud_probe_url:
             cloud_reachable = self.check_command([
@@ -63,10 +66,14 @@ class DtuWatchdog:
             ])
         general = internet_ping or cloud_reachable is True
         exporter_body = self.json_evidence(["curl", "-fsS", "--max-time", "5", self.config.exporter_health_url])
-        exporter = exporter_body.get("status") == "healthy"
+        try:
+            evidence_age = self.now() - datetime.fromisoformat(exporter_body.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError):
+            evidence_age = None
+        exporter = exporter_body.get("status") == "healthy" and evidence_age is not None and 0 <= evidence_age <= 180
         tailscaled = self.check_command(["systemctl", "is-active", "--quiet", "tailscaled"])
         tunnel = self.json_evidence(["tailscale", "status", "--json"])
-        tailscale_status = tunnel.get("BackendState") == "Running" and tunnel.get("Self", {}).get("Online") is True
+        tailscale_status = tunnel.get("BackendState") == "Running" and isinstance(tunnel.get("Self"), dict) and tunnel["Self"].get("Online") is True
         cached = self.state.get("netcheck_evidence", {})
         age = self.now() - cached.get("observed_at", 0)
         if tailscale_status and 0 <= age < 300 and cached.get("healthy"):
@@ -96,7 +103,7 @@ class DtuWatchdog:
         if throttled_changed:
             warnings.append("pi_throttled_changed")
 
-        self.update_counter("network_failures", network_degraded)
+        self.update_counter("network_failures", network_degraded and network_evidence_valid)
         self.update_counter("tailscale_failures", tailscale_degraded)
         self.update_counter("tailscaled_failures", not tailscaled)
         self.update_last_healthy(
@@ -115,7 +122,7 @@ class DtuWatchdog:
             if self.cooldown_elapsed("last_tailscale_restart", self.config.tailscale_restart_cooldown_seconds):
                 actions.append(self.restart_tailscale())
 
-        if self.config.mode == "auto" and self.state["network_failures"] >= self.config.network_failure_threshold:
+        if self.config.mode == "auto" and network_evidence_valid and not general and self.state["network_failures"] >= self.config.network_failure_threshold:
             if self.can_reconnect_modem():
                 actions.append(self.reconnect_modem())
             if self.config.usb_device and self.can_reset_modem_usb():
@@ -123,9 +130,13 @@ class DtuWatchdog:
             if self.config.vbus_hub and not actions and self.can_cycle_modem_vbus():
                 actions.append(self.cycle_modem_vbus())
 
+        latest_action = max([float(self.state.get(k, 0)) for k in ("last_modem_reconnect", "last_usb_reset", "last_vbus_cycle", "last_tailscale_restart")])
+        settling_until = latest_action + 180 if latest_action else 0
         result = {
+            "settling_until": settling_until or None,
+            "budget_reason": "cooldown_or_budget_exhausted" if network_degraded and not actions and self.config.mode == "auto" else None,
             "mode": self.config.mode,
-            "phase": "acting" if actions else ("monitoring" if general else "backoff"),
+            "phase": "settling" if 0 <= self.now() - latest_action < 180 and latest_action else ("auth_required" if tunnel.get("BackendState") == "NeedsLogin" else ("monitoring" if general else "backoff")),
             "observed_at": self.now(),
             "tailscale_reason": tunnel.get("BackendState", "unknown"),
             "exporter_evidence": exporter_body,
@@ -214,11 +225,12 @@ class DtuWatchdog:
     def reconnect_modem(self) -> str:
         connection = self.config.networkmanager_connection
         assert connection is not None
-        down = self.run_command(["nmcli", "connection", "down", connection], 20)
-        up = self.run_command(["nmcli", "connection", "up", connection], 30)
         now = self.now()
         self.state["last_modem_reconnect"] = now
         self.state.setdefault("modem_reconnects", []).append(now)
+        self.save_state()  # consume budget before an uncertain side effect
+        down = self.run_command(["nmcli", "connection", "down", connection], 20)
+        up = self.run_command(["nmcli", "connection", "up", connection], 30)
         if up.returncode != 0:
             return f"failed to reconnect NetworkManager connection {connection}: {self.compact_output(up.stderr) or up.returncode}"
         if down.returncode != 0:
@@ -331,8 +343,9 @@ class DtuWatchdog:
         return f"cycled modem VBUS on hub {hub_name}; power-on timers armed"
 
     def restart_tailscale(self) -> str:
-        result = self.run_command(["systemctl", "restart", "tailscaled"], 20)
         self.state["last_tailscale_restart"] = self.now()
+        self.save_state()
+        result = self.run_command(["systemctl", "restart", "tailscaled"], 20)
         if result.returncode != 0:
             return f"failed to restart tailscaled: {self.compact_output(result.stderr) or result.returncode}"
         return "restarted tailscaled"
@@ -354,7 +367,7 @@ class DtuWatchdog:
         try:
             return self.runner(command, timeout)
         except Exception as exc:
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr=str(exc))
+            return subprocess.CompletedProcess(command, 125, stdout="", stderr=str(exc))
 
     def load_state(self) -> Dict[str, object]:
         path = Path(self.config.state_path)
