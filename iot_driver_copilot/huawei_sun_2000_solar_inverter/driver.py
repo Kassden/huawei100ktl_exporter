@@ -234,7 +234,7 @@ async def build_health_payload():
                 "port": MODBUS_PORT,
             },
             "data_collector": collector_status,
-            "influxdb": await influxdb_writer.health_check(),
+            "influxdb": {"status": "configured" if influx_connected else "disconnected", "last_verified_source_ts": collector_status.get("last_verified_source_ts")},
             "cloud_delivery": cloud_delivery,
         },
         "unhealthy_components": unhealthy_components,
