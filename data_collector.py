@@ -1,3 +1,4 @@
+import functools
 import os
 import json
 import time
@@ -101,6 +102,20 @@ HUAWEI_ALARM_BITS: Dict[str, Dict[int, HuaweiAlarmBitDefinition]] = {
     },
 }
 
+def tracked_job(method):
+    @functools.wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        if self._stopping:
+            return False
+        task = asyncio.current_task()
+        self._active_jobs.add(task)
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            self._active_jobs.discard(task)
+    return wrapped
+
+
 class DataCollector:
     """Collects telemetry data from solar inverter and batches it for InfluxDB"""
     
@@ -124,6 +139,8 @@ class DataCollector:
         self.field_observations = {}
         self.last_health_at = 0
         self.last_health_signature = None
+        self._stopping = False
+        self._active_jobs = set()
         self.is_running = False
         self.started_at: Optional[datetime] = None
         self.last_successful_collection_at: Optional[datetime] = None
@@ -149,6 +166,7 @@ class DataCollector:
             return
             
         try:
+            self._stopping = False
             self.scheduler = AsyncIOScheduler()
 
             # Connect to Modbus device
@@ -231,14 +249,15 @@ class DataCollector:
             return
             
         try:
-            # Upload remaining data
-            if self.data_buffer:
-                await self._upload_batch()
-                
-            # Stop scheduler
+            self._stopping = True
             if self.scheduler.running:
-                self.scheduler.shutdown()
-            
+                self.scheduler.pause()
+            jobs = [t for t in self._active_jobs if t is not asyncio.current_task()]
+            if jobs:
+                await asyncio.gather(*jobs, return_exceptions=True)
+            if self.scheduler.running:
+                self.scheduler.shutdown(wait=True)
+
             # Close connections
             self.modbus_client.close()
             if self.telemetry_spool:
@@ -344,10 +363,12 @@ class DataCollector:
         
         return telemetry
     
+    @tracked_job
     async def _collect_and_buffer_data(self):
         """Collect telemetry data and add to buffer"""
         try:
-            telemetry = await self._collect_telemetry_data()
+            async with asyncio.timeout(45):
+                telemetry = await self._collect_telemetry_data()
             collected_at = datetime.now(timezone.utc)
             self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
             previous_alarm_snapshot = self.last_alarm_snapshot
@@ -399,6 +420,7 @@ class DataCollector:
             self.consecutive_collection_failures += 1
             logger.error(f"Error collecting data: {e}")
     
+    @tracked_job
     async def _upload_batch(self):
         """Upload batched data to InfluxDB"""
         if self.telemetry_spool:
