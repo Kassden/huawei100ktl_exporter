@@ -200,6 +200,13 @@ async def build_health_payload():
     cloud_delivery = cloud_delivery_status(collector_status)
 
     unhealthy_components = []
+    dimensions = collector_status.get("dimensions", {})
+    if dimensions.get("clock") == "clock_invalid":
+        unhealthy_components.append("clock")
+    if dimensions.get("missingCriticalFields"):
+        unhealthy_components.append("critical_fields")
+    if collector_status.get("storage_state") in ("rejecting", "full", "error"):
+        unhealthy_components.append("storage")
     if not api_modbus_connected:
         unhealthy_components.append("api_modbus")
     if not collector_modbus_connected:
