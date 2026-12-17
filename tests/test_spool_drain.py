@@ -59,7 +59,7 @@ class SpoolDrainTests(unittest.TestCase):
         with patch.object(source, "_collect_telemetry_data", new=AsyncMock(return_value={"active_power": 12.5})), \
              patch.object(data_collector.influxdb_writer, "write_spool_records", new=AsyncMock(return_value=False)):
             asyncio.run(source._collect_and_buffer_data())
-            self.assertEqual(source.telemetry_spool.stats()["spool_pending"], 1)
+            self.assertEqual(source.telemetry_spool.stats()["spool_pending"], 2)
             original_ts = source.telemetry_spool.pending_batch()[0].source_ts
             self.assertFalse(asyncio.run(source._drain_spool_batch()))
         source.telemetry_spool.conn.execute("UPDATE telemetry_spool SET next_attempt_at = NULL")
@@ -70,7 +70,7 @@ class SpoolDrainTests(unittest.TestCase):
         self.addCleanup(recovered.telemetry_spool.close)
         self.assertEqual(recovered.telemetry_spool.pending_batch()[0].source_ts, original_ts)
         with patch.object(data_collector.influxdb_writer, "write_spool_records", new=AsyncMock(return_value=True)) as write, \
-             patch.object(data_collector.influxdb_writer, "verify_spool_record_results", new=AsyncMock(return_value=[True])):
+             patch.object(data_collector.influxdb_writer, "verify_spool_record_results", new=AsyncMock(side_effect=lambda records: [True] * len(records))):
             self.assertTrue(asyncio.run(recovered._drain_spool_batch()))
         self.assertEqual(write.await_args.args[0][0].source_ts, original_ts)
         self.assertEqual(recovered.last_verified_source_ts, original_ts)

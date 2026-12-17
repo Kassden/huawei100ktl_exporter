@@ -438,7 +438,7 @@ class DtuWatchdogTests(unittest.TestCase):
         path = self.make_state_path()
 
         def runner(command, timeout):
-            return subprocess.CompletedProcess(command, 0, stdout="")
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"status": "healthy", "timestamp": "1970-01-01T00:20:34+00:00", "BackendState": "Running", "Self": {"Online": True}, "UDP": True}))
 
         watchdog = DtuWatchdog(
             WatchdogConfig(state_path=path, event_log_path=self.make_event_path()),
