@@ -857,12 +857,17 @@ class DataCollector:
     def health_dimensions(self):
         critical = ("active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS)
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
+        identity = self.device_info or {}
+        expected_serial = os.getenv('EXPECTED_DEVICE_SERIAL')
+        identity_state = ('unresolved' if not identity else 'partial' if not all(identity.get(k) for k in ('model', 'serial_number'))
+                          else 'mismatch' if expected_serial and identity['serial_number'] != expected_serial
+                          else 'validated' if expected_serial else 'resolved')
         return {"schemaVersion": 1,
             "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
             "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state in ("failed", "stopping") else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
             "clock": self.clock_state(), "missingCriticalFields": missing,
-            "identity": "validated" if (self.device_info or {}).get("serial_number") else "partial",
+            "identity": identity_state,
             "sourceTime": self.last_successful_collection_at.isoformat() if self.last_successful_collection_at else None}
 
     def _queue_health(self, timestamp):

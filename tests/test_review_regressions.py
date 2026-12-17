@@ -14,6 +14,19 @@ from data_collector import DataCollector
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_identity_distinguishes_partial_resolution_from_expected_serial_validation(self):
+        collector = DataCollector()
+        with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': ''}):
+            self.assertEqual(collector.health_dimensions()['identity'], 'unresolved')
+            collector.device_info = {'serial_number': 'observed'}
+            self.assertEqual(collector.health_dimensions()['identity'], 'partial')
+            collector.device_info['model'] = 'SUN2000'
+            self.assertEqual(collector.health_dimensions()['identity'], 'resolved')
+        with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': 'observed'}):
+            self.assertEqual(collector.health_dimensions()['identity'], 'validated')
+        with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': 'different'}):
+            self.assertEqual(collector.health_dimensions()['identity'], 'mismatch')
+
     def test_first_verified_ntp_sync_reanchors_but_unverified_later_jump_is_invalid(self):
         collector = DataCollector()
         collector._clock_anchor = (1000, 10)
