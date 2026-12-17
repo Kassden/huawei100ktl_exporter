@@ -155,10 +155,10 @@ async def lifespan(app: FastAPI):
     yield
     
     # Shutdown
-    modbus_client.close()
     # Stop data collector
     try:
         await data_collector.stop()
+        modbus_client.close()
         logger.info("Data collector stopped successfully")
     except Exception as e:
         logger.error(f"Error stopping data collector: {e}")
