@@ -210,3 +210,19 @@ class ResilienceTests(unittest.TestCase):
             writer.write_api.write.side_effect = error
             result = asyncio.run(writer.write_spool_records(c.telemetry_spool.pending_batch()))
             self.assertEqual(result.kind, kind)
+
+    def test_pv_contiguous_block_and_individual_fallback(self):
+        for fail_block in (False, True):
+            c = self.collector()
+            calls = []
+            async def read(address, count):
+                calls.append((address, count))
+                if count == 40 and fail_block:
+                    raise RuntimeError('unsupported block')
+                return [100] * count
+            c.modbus_client.read_holding_registers = read
+            telemetry = asyncio.run(c._collect_telemetry_data())
+            self.assertEqual(telemetry['pv1_voltage'], 10)
+            self.assertEqual(telemetry['pv20_current'], 1)
+            self.assertIn((32016, 40), calls)
+            self.assertEqual((32016, 1) in calls, fail_block)
