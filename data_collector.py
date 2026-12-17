@@ -341,10 +341,22 @@ class DataCollector:
         """Collect current telemetry data from the inverter"""
         telemetry = {}
         failed_count = 0
+        pv_block = None
         
         for key, spec in TELEMETRY_MAP.items():
             try:
-                regs = await self.modbus_client.read_holding_registers(spec["address"], spec["count"])
+                # The map defines a contiguous 40-register PV range only.
+                # Never span undocumented gaps; isolate unsupported blocks.
+                if key == "pv1_voltage":
+                    try:
+                        pv_block = await self.modbus_client.read_holding_registers(32016, 40)
+                    except Exception:
+                        pv_block = None
+                if key.startswith("pv") and pv_block is not None:
+                    offset = spec["address"] - 32016
+                    regs = pv_block[offset:offset + spec["count"]]
+                else:
+                    regs = await self.modbus_client.read_holding_registers(spec["address"], spec["count"])
                 value = self._parse_telemetry_value(regs, spec["type"])
                 
                 if value is not None and isinstance(value, (int, float)):
