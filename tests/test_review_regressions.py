@@ -13,6 +13,22 @@ from telemetry_spool import TelemetrySpool
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_expected_recovery_window_pauses_failures_and_actions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            clock = [1060]
+            def runner(command, timeout):
+                if command[0] == 'ping':
+                    return subprocess.CompletedProcess(command, 1, stdout='')
+                return subprocess.CompletedProcess(command, 0, stdout='{}')
+            dog = DtuWatchdog(WatchdogConfig(state_path=directory+'/state', event_log_path=directory+'/events', mode='auto'), runner=runner, now=lambda: clock[0])
+            dog.state.update(last_vbus_cycle=1000, network_failures=11)
+            result = dog.evaluate()
+            self.assertEqual(result['phase'], 'settling')
+            self.assertEqual(result['network_failures'], 11)
+            self.assertEqual(result['actions'], [])
+            clock[0] = 1181
+            self.assertEqual(dog.evaluate()['network_failures'], 12)
+
     def test_completed_identity_cleanup_reuses_allocated_pages_and_runs_without_drain(self):
         with tempfile.TemporaryDirectory() as directory:
             spool = TelemetrySpool(directory+'/spool.db', min_free_bytes=0).open()

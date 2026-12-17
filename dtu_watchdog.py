@@ -119,9 +119,13 @@ class DtuWatchdog:
         if throttled_changed:
             warnings.append("pi_throttled_changed")
 
-        self.update_counter("network_failures", network_degraded and network_evidence_valid)
-        self.update_counter("tailscale_failures", tailscale_degraded)
-        self.update_counter("tailscaled_failures", not tailscaled)
+        recovery_keys = ("last_modem_reconnect", "last_usb_reset", "last_vbus_cycle", "last_tailscale_restart")
+        settling = any(self.state.get(key) and not self.cooldown_elapsed(key, 180) for key in recovery_keys)
+        for key, failed in (("network_failures", network_degraded and network_evidence_valid),
+                            ("tailscale_failures", tailscale_degraded),
+                            ("tailscaled_failures", not tailscaled)):
+            if not settling or not failed:
+                self.update_counter(key, failed)
         self.update_last_healthy(
             gateway=gateway,
             general=general,
@@ -131,6 +135,7 @@ class DtuWatchdog:
 
         if (
             self.config.mode == "auto"
+            and not settling
             and not tailscaled
             and general
             and self.state["tailscaled_failures"] >= self.config.tailscale_failure_threshold
@@ -138,7 +143,7 @@ class DtuWatchdog:
             if self.cooldown_elapsed("last_tailscale_restart", self.config.tailscale_restart_cooldown_seconds):
                 actions.append(self.restart_tailscale())
 
-        if self.config.mode == "auto" and network_evidence_valid and not general and self.state["network_failures"] >= self.config.network_failure_threshold:
+        if self.config.mode == "auto" and not settling and network_evidence_valid and not general and self.state["network_failures"] >= self.config.network_failure_threshold:
             if self.can_reconnect_modem():
                 actions.append(self.reconnect_modem())
             if self.config.usb_device and self.can_reset_modem_usb():
@@ -152,7 +157,7 @@ class DtuWatchdog:
             "settling_until": settling_until or None,
             "budget_reason": "cooldown_or_budget_exhausted" if network_degraded and not actions and self.config.mode == "auto" else None,
             "mode": self.config.mode,
-            "phase": "settling" if 0 <= self.now() - latest_action < 180 and latest_action else ("auth_required" if tunnel.get("BackendState") == "NeedsLogin" else ("monitoring" if general else "backoff")),
+            "phase": "settling" if any(self.state.get(key) and not self.cooldown_elapsed(key, 180) for key in recovery_keys) else ("auth_required" if tunnel.get("BackendState") == "NeedsLogin" else ("monitoring" if general else "backoff")),
             "observed_at": self.now(),
             "tailscale_reason": tunnel.get("BackendState", "unknown"),
             "exporter_evidence": exporter_body,
