@@ -158,6 +158,8 @@ class HuaweiModbusClient:
         self.stopbits = stopbits
         self.client = None
         self.health_state = "disconnected"
+        self._reconnect_after = 0
+        self._reconnect_failures = 0
 
     async def connect(self):
         if self.client is not None and self.client.connected:
@@ -183,11 +185,26 @@ class HuaweiModbusClient:
         else:
             raise ValueError(f"Unsupported Modbus transport: {self.transport}")
 
-        connected = await self.client.connect()
+        if time.monotonic() < self._reconnect_after:
+            raise ConnectionError("Modbus reconnect backoff")
+        self.health_state = "reconnecting"
+        try:
+            connected = await asyncio.wait_for(self.client.connect(), self.timeout)
+        except Exception:
+            self._reconnect_failures += 1
+            self._reconnect_after = time.monotonic() + min(60, 2 ** min(self._reconnect_failures, 6))
+            self.health_state = "disconnected"
+            raise
         if not connected or not self.client.connected:
+            self._reconnect_failures += 1
+            self._reconnect_after = time.monotonic() + min(60, 2 ** min(self._reconnect_failures, 6))
+            self.health_state = "disconnected"
             if self.transport == "tcp":
                 raise ConnectionError(f"Unable to connect to Modbus device at {self.host}:{self.port}")
             raise ConnectionError(f"Unable to connect to Modbus RTU device at {self.serial_port}")
+
+        self._reconnect_failures = 0
+        self.health_state = "port_open_unverified"
 
     def is_connected(self):
         return self.client is not None and self.client.connected
