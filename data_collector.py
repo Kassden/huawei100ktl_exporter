@@ -1,3 +1,7 @@
+import os
+import json
+import time
+from influxdb_client import Point, WritePrecision
 import alarm_ingest
 import logging
 import asyncio
@@ -117,6 +121,9 @@ class DataCollector:
             stopbits=config.modbus.stopbits,
         )
         self.device_info: Optional[Dict[str, Any]] = None
+        self.field_observations = {}
+        self.last_health_at = 0
+        self.last_health_signature = None
         self.is_running = False
         self.started_at: Optional[datetime] = None
         self.last_successful_collection_at: Optional[datetime] = None
@@ -156,6 +163,7 @@ class DataCollector:
                     batch_points=config.spool.batch_points,
                     batch_bytes=config.spool.batch_bytes,
                 ).open()
+                self.device_info = self.telemetry_spool.get_state("device_identity") or {}
                 persisted_snapshot = self.telemetry_spool.get_state("last_alarm_snapshot")
                 if persisted_snapshot:
                     self.last_alarm_snapshot = {
@@ -276,12 +284,18 @@ class DataCollector:
                     logger.warning(f"Failed to read device info {key}: {e}")
                     device_info[key] = None
                     
-            self.device_info = device_info
+            self.device_info = {**(self.device_info or {}), **{k: v for k, v in device_info.items() if v is not None and v != ""}}
+            expected = os.getenv("EXPECTED_DEVICE_SERIAL")
+            if expected and self.device_info.get("serial_number") != expected:
+                raise RuntimeError("Expected device serial does not match observed identity")
+            if self.telemetry_spool:
+                self.telemetry_spool.set_state("device_identity", self.device_info)
             logger.info(f"Device info collected: {device_info}")
             
         except Exception as e:
             logger.error(f"Failed to collect device info: {e}")
-            self.device_info = {}
+            if os.getenv("EXPECTED_DEVICE_SERIAL"):
+                raise
     
     def _parse_telemetry_value(self, regs, data_type):
         """Parse telemetry value based on data type"""
@@ -335,6 +349,7 @@ class DataCollector:
         try:
             telemetry = await self._collect_telemetry_data()
             collected_at = datetime.now(timezone.utc)
+            self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
             previous_alarm_snapshot = self.last_alarm_snapshot
             alarm_events = self._build_alarm_events(telemetry, collected_at)
             
@@ -372,6 +387,7 @@ class DataCollector:
 
             self.last_successful_collection_at = point.timestamp
             self.consecutive_collection_failures = 0
+            self._queue_health(collected_at)
             logger.debug(f"Collected telemetry data, buffer size: {len(self.data_buffer)}")
             
             # Upload if buffer is full
@@ -722,6 +738,35 @@ class DataCollector:
             return "warning"
         return "none"
 
+    def health_dimensions(self):
+        critical = ("active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS)
+        missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
+        return {"schemaVersion": 1,
+            "collector": "stopped" if not self.is_running and self.started_at else ("degraded" if missing or not self.is_collection_fresh() else "running"),
+            "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
+            "clock": "unknown", "missingCriticalFields": missing,
+            "identity": "validated" if (self.device_info or {}).get("serial_number") else "partial",
+            "sourceTime": self.last_successful_collection_at.isoformat() if self.last_successful_collection_at else None}
+
+    def _queue_health(self, timestamp):
+        if not self.telemetry_spool:
+            return
+        dimensions = self.health_dimensions()
+        signature = json.dumps({k: v for k, v in dimensions.items() if k != "sourceTime"}, sort_keys=True)
+        if signature == self.last_health_signature and time.monotonic() - self.last_health_at < 300:
+            return
+        fields = {"schema_version": 1, "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"])}
+        fields.update(self.telemetry_spool.stats())
+        fields = {k: v for k, v in fields.items() if v is not None}
+        tags = {"site_id": config.exporter.site_id, "device_id": config.exporter.device_id}
+        point = Point("exporter_health").time(timestamp, WritePrecision.S)
+        for k, v in tags.items():
+            point.tag(k, v)
+        for k, v in fields.items():
+            point.field(k, v)
+        self.telemetry_spool.enqueue(source_ts=timestamp, measurement="exporter_health", site=config.exporter.site_id, device=config.exporter.device_id, fields=fields, tags=tags, line_protocol=point.to_line_protocol())
+        self.last_health_signature, self.last_health_at = signature, time.monotonic()
+
     def is_collection_fresh(self) -> bool:
         if not self.last_successful_collection_at:
             return False
@@ -731,7 +776,7 @@ class DataCollector:
             config.exporter.collection_interval * 2,
             config.exporter.stale_after_seconds,
         )
-        return age.total_seconds() <= threshold_seconds
+        return 0 <= age.total_seconds() <= threshold_seconds
 
     def is_ready(self) -> bool:
         storage_healthy = self.telemetry_spool is not None if config.spool.enabled else True
@@ -746,6 +791,8 @@ class DataCollector:
     def get_status(self) -> Dict[str, Any]:
         """Get collector status"""
         status = {
+            "dimensions": self.health_dimensions(),
+            "field_observations": self.field_observations,
             "running": self.is_running,
             "ready": self.is_ready(),
             "buffer_size": len(self.data_buffer),
