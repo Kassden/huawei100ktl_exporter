@@ -48,6 +48,10 @@ On a separately authorized replica/target, run `python scripts/traffic_snapshot.
 
 ## Backup, install and rollback preparation only
 
+Local tested backup tool: `.venv/bin/python scripts/spool_backup.py EXISTING_DATABASE NEW_BACKUP_PATH`. It opens the source read-only, uses SQLite online backup while an exporter owns the spool, refuses an existing destination, creates mode 0600, and returns a separately read-back integrity/schema/row/state-count manifest. It does not install code, stop a service or restore any database.
+
+Rollback compatibility rule: when dual-destination alarm delivery is enabled, never revert to a version that can delete alarm rows after Influx verification alone. Roll back only to a tested version supporting inbox receipts, or retain durable collection and pause drain while preparing a forward fix. A database backup is recovery evidence, not permission to overwrite newer collected data.
+
 1. Before any authorized target work, capture exact exporter/Tailscale/Python/PyModbus versions, effective systemd unit/drop-ins, config variable names (redact secrets), source timestamps, health and SQLite integrity/schema/row counts. Record the management recovery route and rollback timer. No such target work is authorized by this local change.
 2. Take an online SQLite backup with the existing TelemetrySpool.backup API, using the current owner's open connection; verify backup integrity, schema, pending/acknowledged/quarantined counts, alarm baseline and receipts. Do not open a competing spool owner or copy only the DB while WAL is active. A stopped-owner SQLite backup is an alternative in an approved service window.
 3. Install cloud additive reader/inbox first, verify per-device scope and deduplication with internal fixtures, then prepare exporter code/venv/config. Keep ingest variables disabled until cloud receipt tests pass. Record current code/config for rollback. Do not overwrite the database during installation.
