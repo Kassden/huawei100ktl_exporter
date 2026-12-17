@@ -175,11 +175,15 @@ def cloud_delivery_status(collector_status: Dict[str, Any], now: Optional[dateti
     oldest_age_seconds = None
     if oldest:
         oldest_age_seconds = max(0, int((now - datetime.fromisoformat(oldest.replace("Z", "+00:00"))).total_seconds()))
-    degraded = pending > 0 and (failures > 0 or (oldest_age_seconds is not None and oldest_age_seconds > 600))
+    acknowledged = collector_status.get("spool_acknowledged", 0)
+    quarantined = collector_status.get("spool_quarantined", 0)
+    degraded = bool(acknowledged or quarantined or failures or collector_status.get("spool_last_drain_error") or (pending and oldest_age_seconds is not None and oldest_age_seconds > 600))
     return {
         "status": "degraded" if degraded else "healthy",
         "reason": ("Upload failures with pending spool" if failures > 0 else "Oldest pending point exceeds ten minutes") if degraded else None,
         "pending": pending,
+        "accepted_unverified": acknowledged,
+        "quarantined": quarantined,
         "oldest_age_seconds": oldest_age_seconds,
         "consecutive_upload_failures": failures,
         "last_successful_upload_at": collector_status.get("last_successful_upload_at"),
