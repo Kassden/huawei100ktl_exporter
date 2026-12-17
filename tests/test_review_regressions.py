@@ -76,8 +76,12 @@ class ReviewRegressions(unittest.TestCase):
             collector.modbus_client = wrapper
             with patch.object(wrapper.client.ctx, 'pdu_send') as send:
                 started = asyncio.get_running_loop().time()
-                with self.assertRaises(TimeoutError):
-                    await getattr(collector, method)()
+                if method == "_collect_telemetry_data":
+                    with self.assertRaises(TimeoutError):
+                        await getattr(collector, method)()
+                else:
+                    with patch.dict("os.environ", {"EXPECTED_DEVICE_SERIAL": ""}):
+                        await getattr(collector, method)()
                 self.assertLess(asyncio.get_running_loop().time() - started, .5)
                 self.assertEqual(send.call_count, 1)
             wrapper.close()

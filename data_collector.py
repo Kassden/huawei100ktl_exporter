@@ -300,6 +300,11 @@ class DataCollector:
         else:
             return regs[0] if len(regs) == 1 else regs
     
+    CRITICAL_TELEMETRY_FIELDS = (
+        "active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS,
+        "highest_priority_alarm_code",
+    )
+
     COLLECTION_BUDGET_SECONDS = 45
     IDENTITY_BUDGET_SECONDS = 20
 
@@ -323,7 +328,11 @@ class DataCollector:
         try:
             deadline = time.monotonic() + self.IDENTITY_BUDGET_SECONDS
             device_info = {}
-            for key, spec in DEVICE_MAP.items():
+            keys = ("serial_number", "model", *(k for k in DEVICE_MAP if k not in ("serial_number", "model")))
+            for key in keys:
+                spec = DEVICE_MAP[key]
+                if time.monotonic() >= deadline:
+                    break
                 try:
                     regs = await self._deadline_read(deadline, spec["address"], spec["count"])
                     value = self._parse_device_value(regs, spec["type"])
@@ -334,7 +343,9 @@ class DataCollector:
                         
                     device_info[key] = value
                 except TimeoutError:
-                    raise
+                    if time.monotonic() >= deadline:
+                        break
+                    device_info[key] = None
                 except Exception as e:
                     logger.warning(f"Failed to read device info {key}: {e}")
                     device_info[key] = None
@@ -372,12 +383,16 @@ class DataCollector:
     async def _collect_telemetry_data(self) -> Dict[str, Any]:
         """Collect current telemetry data from the inverter"""
         deadline = time.monotonic() + self.COLLECTION_BUDGET_SECONDS
-        telemetry = {}
-        failed_count = 0
+        telemetry = dict.fromkeys(TELEMETRY_MAP)
+        expired = False
         pv_block = None
         
-        for key, spec in TELEMETRY_MAP.items():
-            self._check_deadline(deadline)
+        keys = (*self.CRITICAL_TELEMETRY_FIELDS, *(k for k in TELEMETRY_MAP if k not in self.CRITICAL_TELEMETRY_FIELDS))
+        for key in keys:
+            spec = TELEMETRY_MAP[key]
+            if time.monotonic() >= deadline:
+                expired = True
+                break
             try:
                 # The map defines a contiguous 40-register PV range only.
                 # Never span undocumented gaps; isolate unsupported blocks.
@@ -403,18 +418,21 @@ class DataCollector:
                 telemetry[key] = value
                     
             except TimeoutError:
-                raise
+                if time.monotonic() >= deadline:
+                    expired = True
+                    break
             except Exception as e:
                 logger.warning(f"Failed to read telemetry {key}: {e}")
                 telemetry[key] = None
-                failed_count += 1
         
         # Log summary of collection
         total_count = len(TELEMETRY_MAP)
-        success_count = total_count - failed_count
+        success_count = sum(value is not None for value in telemetry.values())
         logger.debug(f"Collected {success_count}/{total_count} telemetry points")
 
         if success_count == 0:
+            if expired:
+                raise TimeoutError("Collection deadline reached without usable telemetry")
             raise RuntimeError("Failed to collect any telemetry points from inverter")
         
         return telemetry
@@ -423,14 +441,12 @@ class DataCollector:
     async def _collect_and_buffer_data(self):
         """Collect telemetry data and add to buffer"""
         try:
-            async with asyncio.timeout(45):
-                telemetry = await self._collect_telemetry_data()
+            telemetry = await self._collect_telemetry_data()
             collected_at = datetime.now(timezone.utc)
             if self.is_running and any((self.device_info or {}).get(k) is None for k in DEVICE_MAP) and time.monotonic() - self.identity_refresh_at > 3600:
                 self.identity_refresh_at = time.monotonic()
                 try:
-                    async with asyncio.timeout(20):
-                        await self._collect_device_info()
+                    await self._collect_device_info()
                 except TimeoutError:
                     logger.warning("Identity refresh deadline reached; retaining validated identity")
             self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
@@ -855,14 +871,16 @@ class DataCollector:
         return 'synchronized' if marker is not None else 'unknown'
 
     def health_dimensions(self):
-        critical = ("active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS)
+        critical = self.CRITICAL_TELEMETRY_FIELDS
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
         identity = self.device_info or {}
         expected_serial = os.getenv('EXPECTED_DEVICE_SERIAL')
         identity_state = ('unresolved' if not identity else 'partial' if not all(identity.get(k) for k in ('model', 'serial_number'))
                           else 'mismatch' if expected_serial and identity['serial_number'] != expected_serial
                           else 'validated' if expected_serial else 'resolved')
-        return {"schemaVersion": 1,
+        quality = ("no_data" if not self.field_observations else
+                   "complete" if all(self.field_observations.get(k, {}).get("present") for k in TELEMETRY_MAP) else "partial")
+        return {"schemaVersion": 1, "collectionQuality": quality,
             "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
             "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state in ("failed", "stopping") else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
@@ -877,7 +895,7 @@ class DataCollector:
         signature = json.dumps({k: v for k, v in dimensions.items() if k != "sourceTime"}, sort_keys=True)
         if signature == self.last_health_signature and time.monotonic() - self.last_health_at < 300:
             return
-        fields = {"schema_version": 1, "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"]), "last_collection_at": dimensions["sourceTime"] or "no_data"}
+        fields = {"schema_version": 1, "collection_quality": dimensions["collectionQuality"], "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"]), "last_collection_at": dimensions["sourceTime"] or "no_data"}
         fields.update(self.telemetry_spool.stats())
         fields = {k: v for k, v in fields.items() if v is not None}
         tags = {"site_id": config.exporter.site_id, "device_id": config.exporter.device_id}

@@ -226,3 +226,83 @@ class ResilienceTests(unittest.TestCase):
             self.assertEqual(telemetry['pv20_current'], 1)
             self.assertIn((32016, 40), calls)
             self.assertEqual((32016, 1) in calls, fail_block)
+
+
+    def test_budget_retains_power_and_persists_partial_quality(self):
+        from modbus_client import TELEMETRY_MAP
+        async def run(stall_at):
+            c = self.collector()
+            c.COLLECTION_BUDGET_SECONDS = .03
+            c.is_running = True
+            c.lifecycle_state = 'running'
+            c.device_info = {key: 'known' for key in data_collector.DEVICE_MAP}
+            calls = []
+            async def read(address, count):
+                calls.append(address)
+                if address == TELEMETRY_MAP[stall_at]['address']:
+                    await asyncio.sleep(10)
+                return [100] * count
+            c.modbus_client.read_holding_registers = read
+            started = asyncio.get_running_loop().time()
+            await c._collect_and_buffer_data()
+            self.assertLess(asyncio.get_running_loop().time() - started, .5)
+            self.assertEqual(calls[0], TELEMETRY_MAP['active_power']['address'])
+            self.assertEqual(calls[-1], TELEMETRY_MAP[stall_at]['address'])
+            rows = c.telemetry_spool.pending_batch()
+            self.assertTrue(any('active_power=' in row.line_protocol for row in rows))
+            self.assertTrue(any(row.measurement == 'exporter_health' and 'collection_quality=\"partial\"' in row.line_protocol for row in rows))
+            self.assertTrue(c.field_observations['active_power']['present'])
+            self.assertFalse(c.field_observations[stall_at]['present'])
+            self.assertEqual(c.consecutive_collection_failures, 0)
+            if stall_at == 'inverter_state':
+                self.assertEqual(c.health_dimensions()['collector'], 'degraded')
+                self.assertIn('inverter_state', c.health_dimensions()['missingCriticalFields'])
+            else:
+                self.assertEqual(calls[:7], [TELEMETRY_MAP[k]['address'] for k in c.CRITICAL_TELEMETRY_FIELDS])
+        for stall_at in ('inverter_state', 'grid_voltage_L1_L2'):
+            asyncio.run(run(stall_at))
+
+    def test_identity_optional_expiry_starts_and_persists_known_identity(self):
+        from modbus_client import DEVICE_MAP
+        async def run(expected):
+            c = self.collector()
+            c.IDENTITY_BUDGET_SECONDS = .03
+            calls = []
+            serial = [int.from_bytes(b'SN', 'big')]
+            async def read(address, count):
+                calls.append(address)
+                if address == DEVICE_MAP['serial_number']['address']:
+                    return serial
+                await asyncio.sleep(10)
+            c.modbus_client.read_holding_registers = read
+            c.modbus_client.connect = AsyncMock()
+            with patch.dict(os.environ, {'EXPECTED_DEVICE_SERIAL': expected}), patch.object(data_collector.config.spool, 'enabled', False), patch.object(data_collector.influxdb_writer, 'connect', new=AsyncMock(return_value=True)), patch.object(data_collector.influxdb_writer, 'disconnect', new=AsyncMock()), patch.object(c, '_collect_and_buffer_data', new=AsyncMock()), patch.object(c, '_upload_batch', new=AsyncMock()), patch.object(data_collector, 'AsyncIOScheduler') as scheduler:
+                started = asyncio.get_running_loop().time()
+                if expected == 'wrong':
+                    with self.assertRaisesRegex(RuntimeError, 'serial'):
+                        await c.start()
+                    self.assertFalse(c.is_running)
+                else:
+                    await c.start()
+                    self.assertTrue(c.is_running)
+                    self.assertEqual(c.telemetry_spool.get_state('device_identity')['serial_number'], 'SN')
+                    scheduler.return_value.start.assert_called_once()
+                self.assertLess(asyncio.get_running_loop().time() - started, .5)
+            self.assertEqual(calls, [DEVICE_MAP[k]['address'] for k in ('serial_number', 'model')])
+        for expected in ('', 'SN', 'wrong'):
+            asyncio.run(run(expected))
+
+    def test_no_usable_telemetry_and_unresolved_required_serial_fail(self):
+        async def run():
+            c = self.collector()
+            c.modbus_client.read_holding_registers = AsyncMock(side_effect=RuntimeError('unavailable'))
+            with self.assertRaisesRegex(RuntimeError, 'any telemetry'):
+                await c._collect_telemetry_data()
+            c.IDENTITY_BUDGET_SECONDS = .02
+            async def stall(*args):
+                await asyncio.sleep(10)
+            c.modbus_client.read_holding_registers = stall
+            with patch.dict(os.environ, {'EXPECTED_DEVICE_SERIAL': 'required'}):
+                with self.assertRaisesRegex(RuntimeError, 'serial'):
+                    await c._collect_device_info()
+        asyncio.run(run())
