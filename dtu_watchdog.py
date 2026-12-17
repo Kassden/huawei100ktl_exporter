@@ -72,7 +72,10 @@ class DtuWatchdog:
         general = internet_ping or cloud_reachable is True
         exporter_body = self.json_evidence(["curl", "-fsS", "--max-filesize", "65536", "--max-time", "5", self.config.exporter_health_url])
         try:
-            evidence_age = self.now() - datetime.fromisoformat(exporter_body.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+            source_time = datetime.fromisoformat(exporter_body.get("timestamp", "").replace("Z", "+00:00"))
+            if source_time.utcoffset() is None:
+                raise ValueError("health timestamp lacks timezone")
+            evidence_age = self.now() - source_time.timestamp()
         except (ValueError, TypeError):
             evidence_age = None
         exporter = exporter_body.get("status") == "healthy" and evidence_age is not None and 0 <= evidence_age <= 180

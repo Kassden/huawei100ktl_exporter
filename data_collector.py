@@ -797,6 +797,7 @@ class DataCollector:
         critical = ("active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS)
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
         return {"schemaVersion": 1,
+            "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
             "collector": "stopped" if not self.is_running and self.started_at else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
             "clock": ("clock_invalid" if abs((time.time() - self._clock_anchor[0]) - (time.monotonic() - self._clock_anchor[1])) > 120 else ("synchronized" if os.path.exists("/run/systemd/timesync/synchronized") else "unknown")), "missingCriticalFields": missing,
@@ -810,7 +811,7 @@ class DataCollector:
         signature = json.dumps({k: v for k, v in dimensions.items() if k != "sourceTime"}, sort_keys=True)
         if signature == self.last_health_signature and time.monotonic() - self.last_health_at < 300:
             return
-        fields = {"schema_version": 1, "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"])}
+        fields = {"schema_version": 1, "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"]), "last_collection_at": dimensions["sourceTime"] or "no_data"}
         fields.update(self.telemetry_spool.stats())
         fields = {k: v for k, v in fields.items() if v is not None}
         tags = {"site_id": config.exporter.site_id, "device_id": config.exporter.device_id}

@@ -337,7 +337,10 @@ class TelemetrySpool:
         oldest = self.conn.execute(
             "SELECT source_ts FROM telemetry_spool WHERE status = 'pending' ORDER BY source_ts ASC LIMIT 1"
         ).fetchone()
+        oldest_by_status = {row["status"]: row["oldest"] for row in self.conn.execute("SELECT status, min(source_ts) AS oldest FROM telemetry_spool GROUP BY status")}
         return {
+            "spool_acknowledged_oldest_at": oldest_by_status.get("acknowledged"),
+            "spool_quarantined_oldest_at": oldest_by_status.get("quarantined"),
             "spool_pending": counts.get("pending", 0),
             "spool_acknowledged": counts.get("acknowledged", 0),
             "spool_quarantined": counts.get("quarantined", 0),
