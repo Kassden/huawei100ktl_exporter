@@ -177,10 +177,24 @@ def cloud_delivery_status(collector_status: Dict[str, Any], now: Optional[dateti
         oldest_age_seconds = max(0, int((now - datetime.fromisoformat(oldest.replace("Z", "+00:00"))).total_seconds()))
     acknowledged = collector_status.get("spool_acknowledged", 0)
     quarantined = collector_status.get("spool_quarantined", 0)
-    degraded = bool(acknowledged or quarantined or failures or collector_status.get("spool_last_drain_error") or (pending and oldest_age_seconds is not None and oldest_age_seconds > 600))
+    reasons = []
+    if quarantined:
+        reasons.append("Quarantined points require repair")
+    if acknowledged:
+        reasons.append("Accepted points await verified readback")
+    if failures:
+        reasons.append("Upload failures")
+    if collector_status.get("spool_last_drain_error"):
+        reasons.append("Spool drain error")
+    if pending and oldest_age_seconds is not None and oldest_age_seconds > 600:
+        reasons.append("Oldest pending point exceeds ten minutes")
+    verified = collector_status.get("last_successful_upload_at")
+    status = "degraded" if reasons else ("healthy" if verified else ("buffering" if pending else "unknown"))
+    if not reasons and not verified:
+        reasons.append("No verified upload yet; buffering pending points" if pending else "No verified upload yet")
     return {
-        "status": "degraded" if degraded else "healthy",
-        "reason": ("Upload failures with pending spool" if failures > 0 else "Oldest pending point exceeds ten minutes") if degraded else None,
+        "status": status,
+        "reason": "; ".join(reasons) or None,
         "pending": pending,
         "accepted_unverified": acknowledged,
         "quarantined": quarantined,
