@@ -3,14 +3,40 @@ import json
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone, timedelta
 from unittest.mock import Mock, patch
 
 from dtu_watchdog import DtuWatchdog, WatchdogConfig
 from modbus_client import HuaweiModbusClient
 from pymodbus.client import AsyncModbusTcpClient
+from telemetry_spool import TelemetrySpool
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_completed_identity_cleanup_reuses_allocated_pages_and_runs_without_drain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spool = TelemetrySpool(directory+'/spool.db', min_free_bytes=0).open()
+            for i in range(180):
+                spool.enqueue(source_ts=datetime(2026, 1, 1, tzinfo=timezone.utc)+timedelta(minutes=i),
+                    measurement='test', site='s', device='d', fields={'power': i},
+                    tags={'site_id': 's', 'device_id': 'd'}, line_protocol='test power='+str(i)+'x'*300)
+            while spool.pending_batch():
+                spool.mark_acknowledged(spool.pending_batch())
+                spool.mark_drained(spool.acknowledged_batch())
+            spool.conn.execute("UPDATE point_identity SET first_seen_at='2000-01-01'")
+            # No pending rows: collection maintenance must still prune identities.
+            spool.enqueue_collection([], {})
+            self.assertEqual(spool.conn.execute('SELECT count(*) FROM point_identity').fetchone()[0], 0)
+            spool.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            allocated = spool._db_bytes()
+            used = spool._capacity_bytes()
+            self.assertLess(used, allocated)
+            spool.max_bytes = used + (allocated-used)//2
+            spool.enqueue(source_ts=datetime.now(timezone.utc), measurement='test', site='s', device='d',
+                fields={'power': 1}, tags={'site_id': 's', 'device_id': 'd'}, line_protocol='test power=1')
+            self.assertEqual(spool.stats()['spool_pending'], 1)
+            spool.close()
+
     def test_lost_write_ack_transmits_once_in_actual_pymodbus_transaction(self):
         async def run():
             async def connect_without_network(client):

@@ -111,6 +111,7 @@ class TelemetrySpool:
             self.close()
             raise RuntimeError("Telemetry spool FULL synchronous mode unavailable")
         self.rejected_points = (self.get_state("pressure") or {}).get("rejected", 0)
+        self.cleanup_identities()
         return self
 
     def close(self):
@@ -134,6 +135,9 @@ class TelemetrySpool:
             raise
 
     def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any], alarm_observations=None):
+        # Maintenance must also progress when the cloud is healthy and the queue
+        # is empty, or an old identity ledger alone can lock out collection.
+        self.cleanup_identities()
         try:
             with self.transaction():
                 for point in points:
@@ -345,7 +349,8 @@ class TelemetrySpool:
             "spool_acknowledged": counts.get("acknowledged", 0),
             "spool_quarantined": counts.get("quarantined", 0),
             "spool_oldest_at": oldest["source_ts"] if oldest else None,
-            "storage_state": "rejecting" if self._db_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes else ("high_water" if self._db_bytes() > self.max_bytes * .8 else "writable"),
+            "spool_capacity_bytes": self._capacity_bytes(),
+            "storage_state": "rejecting" if self._capacity_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes else ("high_water" if self._capacity_bytes() > self.max_bytes * .8 else "writable"),
             "spool_bytes": self._db_bytes(),
             "disk_free_bytes": shutil.disk_usage(self.path.parent).free,
             "spool_rejected_points": self.rejected_points,
@@ -389,11 +394,18 @@ class TelemetrySpool:
             raise RuntimeError("Telemetry spool is not open")
 
     def _check_capacity(self):
-        if self._db_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes:
+        if self._capacity_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes:
             self.rejected_points += 1
             if not self.conn.in_transaction:
                 self.set_state("pressure", {"rejected": self.rejected_points})
             raise RuntimeError("Telemetry spool capacity guard rejected new point")
+
+    def _capacity_bytes(self) -> int:
+        """Live allocation plus journal files; committed free pages are reusable."""
+        self._require_conn()
+        free_pages = self.conn.execute("PRAGMA freelist_count").fetchone()[0]
+        page_size = self.conn.execute("PRAGMA page_size").fetchone()[0]
+        return max(0, self._db_bytes() - free_pages * page_size)
 
     def _db_bytes(self) -> int:
         total = 0
