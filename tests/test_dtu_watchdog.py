@@ -337,7 +337,8 @@ class DtuWatchdogTests(unittest.TestCase):
             failed = command[0] == "ping" or (command[0] == "curl" and "https://influx.example" in command)
             return subprocess.CompletedProcess(command, 1 if failed else 0, stdout="")
 
-        for minute in range(6):
+        # Recovery settling pauses failure accumulation before USB escalation.
+        for minute in range(8):
             result = DtuWatchdog(
                 WatchdogConfig(
                     state_path=state_path,
