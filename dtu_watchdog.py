@@ -72,7 +72,10 @@ class DtuWatchdog:
         general = internet_ping or cloud_reachable is True
         exporter_body = self.json_evidence(["curl", "-fsS", "--max-filesize", "65536", "--max-time", "5", self.config.exporter_health_url])
         try:
-            source_time = datetime.fromisoformat(exporter_body.get("timestamp", "").replace("Z", "+00:00"))
+            source_text = exporter_body.get("timestamp")
+            if not isinstance(source_text, str):
+                raise ValueError("health timestamp must be a string")
+            source_time = datetime.fromisoformat(source_text.replace("Z", "+00:00"))
             if source_time.utcoffset() is None:
                 raise ValueError("health timestamp lacks timezone")
             evidence_age = self.now() - source_time.timestamp()
@@ -83,13 +86,18 @@ class DtuWatchdog:
         tunnel = self.json_evidence(["tailscale", "status", "--json"])
         tailscale_status = tunnel.get("BackendState") == "Running" and isinstance(tunnel.get("Self"), dict) and tunnel["Self"].get("Online") is True
         cached = self.state.get("netcheck_evidence", {})
-        age = self.now() - cached.get("observed_at", 0)
+        if not isinstance(cached, dict):
+            cached = {}
+        observed_at = cached.get("observed_at", 0)
+        age = self.now() - observed_at if isinstance(observed_at, (int, float)) else float("inf")
         if tailscale_status and 0 <= age < 300 and cached.get("healthy"):
             tailscale_netcheck_result = subprocess.CompletedProcess([], 0, stdout=cached["body"])
         else:
             tailscale_netcheck_result = self.run_command(["tailscale", "netcheck", "--format=json"], 10)
         try:
             netcheck = json.loads(tailscale_netcheck_result.stdout)
+            if not isinstance(netcheck, dict):
+                netcheck = {}
         except (ValueError, TypeError):
             netcheck = {}
         tailscale_netcheck = tailscale_netcheck_result.returncode == 0 and any(netcheck.get(k) is True for k in ("UDP", "IPv4", "IPv6"))
@@ -458,6 +466,8 @@ class DtuWatchdog:
             data = json.loads(cleaned)
         except json.JSONDecodeError:
             return DtuWatchdog.compact_output(cleaned)
+        if not isinstance(data, dict):
+            return {"reason": "malformed"}
         keys = [
             "UDP",
             "IPv4",

@@ -170,6 +170,7 @@ class HuaweiModbusClient:
                 self.host,
                 port=self.port,
                 timeout=self.timeout,
+                retries=0,  # A lost write acknowledgement must not repeat a physical command.
             )
         elif self.transport == "rtu":
             if not self.serial_port:
@@ -181,6 +182,7 @@ class HuaweiModbusClient:
                 bytesize=self.bytesize,
                 stopbits=self.stopbits,
                 timeout=self.timeout,
+                retries=0,
             )
         else:
             raise ValueError(f"Unsupported Modbus transport: {self.transport}")
