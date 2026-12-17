@@ -151,8 +151,8 @@ class DtuWatchdog:
             if self.config.vbus_hub and not actions and self.can_cycle_modem_vbus():
                 actions.append(self.cycle_modem_vbus())
 
-        latest_action = max([float(self.state.get(k, 0)) for k in ("last_modem_reconnect", "last_usb_reset", "last_vbus_cycle", "last_tailscale_restart")])
-        settling_until = latest_action + 180 if latest_action else 0
+        remaining = max(self.cooldown_remaining(key, 180) for key in recovery_keys)
+        settling_until = self.now() + remaining if remaining else None
         result = {
             "settling_until": settling_until or None,
             "budget_reason": "cooldown_or_budget_exhausted" if network_degraded and not actions and self.config.mode == "auto" else None,
@@ -377,15 +377,18 @@ class DtuWatchdog:
             "boot_id": self.boot_id, "monotonic": self.monotonic()}
 
     def cooldown_elapsed(self, key: str, seconds: int) -> bool:
+        return self.cooldown_remaining(key, seconds) <= 0
+
+    def cooldown_remaining(self, key: str, seconds: int) -> float:
         last = self.state.get(key)
         if not last:
-            return True
+            return 0
         clock = self.state.get("action_clocks", {}).get(key, {})
         if self.boot_id and clock.get("boot_id") == self.boot_id:
             elapsed = self.monotonic() - clock["monotonic"]
         else:
             elapsed = self.now() - float(last)
-        return elapsed >= seconds
+        return max(0, seconds - elapsed)
 
     def check_command(self, command: List[str]) -> bool:
         return self.run_command(command, 10).returncode == 0
