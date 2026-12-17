@@ -10,9 +10,23 @@ from dtu_watchdog import DtuWatchdog, WatchdogConfig
 from modbus_client import HuaweiModbusClient
 from pymodbus.client import AsyncModbusTcpClient
 from telemetry_spool import TelemetrySpool
+from data_collector import DataCollector
+from unittest.mock import patch
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_start_failure_and_closed_spool_remain_explicitly_readable(self):
+        collector = DataCollector()
+        self.assertEqual(collector.health_dimensions()['collector'], 'stopped')
+        with patch('data_collector.config.spool.enabled', False), patch.dict('os.environ', {'ALARM_INGEST_URL': 'https://example.invalid/inbox'}):
+            with self.assertRaisesRegex(RuntimeError, 'durable spool'):
+                asyncio.run(collector.start())
+        self.assertEqual(collector.get_status()['dimensions']['collector'], 'failed')
+        with tempfile.TemporaryDirectory() as directory:
+            collector.telemetry_spool = TelemetrySpool(directory+'/closed.db', min_free_bytes=0).open()
+            collector.telemetry_spool.close()
+            self.assertFalse(collector.get_status()['ready'])
+
     def test_expected_recovery_window_pauses_failures_and_actions(self):
         with tempfile.TemporaryDirectory() as directory:
             clock = [1060]

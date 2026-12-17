@@ -144,6 +144,7 @@ class DataCollector:
         self._stopping = False
         self._active_jobs = set()
         self.is_running = False
+        self.lifecycle_state = "stopped"
         self.started_at: Optional[datetime] = None
         self.last_successful_collection_at: Optional[datetime] = None
         self.last_failed_collection_at: Optional[datetime] = None
@@ -168,6 +169,7 @@ class DataCollector:
             logger.warning("Data collector is already running")
             return
             
+        self.lifecycle_state = "starting"
         try:
             self._stopping = False
             if (os.getenv("ALARM_INGEST_URL") or os.getenv("ALARM_INGEST_TOKEN")) and not config.spool.enabled:
@@ -238,11 +240,13 @@ class DataCollector:
 
             self.scheduler.start()
             self.is_running = True
+            self.lifecycle_state = "running"
             logger.info(f"Data collector started (collection interval: {config.exporter.collection_interval}s, upload interval: {upload_interval}s)")
             
         except Exception as e:
             logger.error(f"Failed to start data collector: {e}")
             self.is_running = False
+            self.lifecycle_state = "failed"
             self.modbus_client.close()
             if self.telemetry_spool:
                 self.telemetry_spool.close()
@@ -255,6 +259,7 @@ class DataCollector:
             return
             
         try:
+            self.lifecycle_state = "stopping"
             self._stopping = True
             if self.scheduler.running:
                 self.scheduler.pause()
@@ -271,10 +276,13 @@ class DataCollector:
             await influxdb_writer.disconnect()
             
             self.is_running = False
+            self.lifecycle_state = "stopped"
             logger.info("Data collector stopped")
             
         except Exception as e:
+            self.lifecycle_state = "failed"
             logger.error(f"Error stopping data collector: {e}")
+            raise
     
     def _parse_device_value(self, regs, data_type):
         """Parse device value based on data type"""
@@ -798,7 +806,7 @@ class DataCollector:
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
         return {"schemaVersion": 1,
             "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
-            "collector": "stopped" if not self.is_running and self.started_at else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
+            "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state == "stopping" else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
             "clock": ("clock_invalid" if abs((time.time() - self._clock_anchor[0]) - (time.monotonic() - self._clock_anchor[1])) > 120 else ("synchronized" if os.path.exists("/run/systemd/timesync/synchronized") else "unknown")), "missingCriticalFields": missing,
             "identity": "validated" if (self.device_info or {}).get("serial_number") else "partial",
@@ -884,7 +892,7 @@ class DataCollector:
                 for job in self.scheduler.get_jobs()
             } if self.scheduler.running else {}
         }
-        if self.telemetry_spool:
+        if self.telemetry_spool and self.telemetry_spool.conn is not None:
             status.update(self.telemetry_spool.stats())
         return status
     
