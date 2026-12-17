@@ -731,6 +731,7 @@ class DataCollector:
             site_id=config.exporter.site_id,
             event_type="alarm_transition",
             source_field="highest_priority_alarm_code",
+            initial_active=previous_value is None and bool(current_value),
             previous_value=previous_value,
             current_value=current_value,
             alarm_code=int(current_value or 0),

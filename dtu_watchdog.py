@@ -65,7 +65,7 @@ class DtuWatchdog:
                 "--max-time", "5", self.config.cloud_probe_url,
             ])
         general = internet_ping or cloud_reachable is True
-        exporter_body = self.json_evidence(["curl", "-fsS", "--max-time", "5", self.config.exporter_health_url])
+        exporter_body = self.json_evidence(["curl", "-fsS", "--max-filesize", "65536", "--max-time", "5", self.config.exporter_health_url])
         try:
             evidence_age = self.now() - datetime.fromisoformat(exporter_body.get("timestamp", "").replace("Z", "+00:00")).timestamp()
         except (ValueError, TypeError):

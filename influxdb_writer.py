@@ -228,7 +228,9 @@ class InfluxDBWriter:
             return UploadResult("accepted")
         except ApiException as e:
             status = e.status
-            kind = "auth" if status in (401, 403) else "split" if status == 413 else "invalid" if status in (400, 422) else "retryable"
+            detail = str(e.body or "").lower()
+            point_specific = any(marker in detail for marker in ("unable to parse", "field type conflict", "invalid field", "invalid boolean", "invalid number"))
+            kind = "auth" if status in (401, 403) else "split" if status == 413 else "invalid" if status in (400, 422) and point_specific else "retryable"
             try:
                 delay = min(3600, max(5, float((e.headers or {}).get("Retry-After", 5))))
             except (ValueError, TypeError):
