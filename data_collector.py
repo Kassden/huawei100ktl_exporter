@@ -139,6 +139,8 @@ class DataCollector:
         self.field_observations = {}
         self.last_health_at = 0
         self.last_health_signature = None
+        self.identity_refresh_at = 0
+        self._clock_anchor = (time.time(), time.monotonic())
         self._stopping = False
         self._active_jobs = set()
         self.is_running = False
@@ -167,6 +169,8 @@ class DataCollector:
             
         try:
             self._stopping = False
+            if (os.getenv("ALARM_INGEST_URL") or os.getenv("ALARM_INGEST_TOKEN")) and not config.spool.enabled:
+                raise RuntimeError("Alarm inbox delivery requires durable spool enabled")
             self.scheduler = AsyncIOScheduler()
 
             # Connect to Modbus device
@@ -370,6 +374,13 @@ class DataCollector:
             async with asyncio.timeout(45):
                 telemetry = await self._collect_telemetry_data()
             collected_at = datetime.now(timezone.utc)
+            if self.is_running and any((self.device_info or {}).get(k) is None for k in DEVICE_MAP) and time.monotonic() - self.identity_refresh_at > 3600:
+                self.identity_refresh_at = time.monotonic()
+                try:
+                    async with asyncio.timeout(20):
+                        await self._collect_device_info()
+                except TimeoutError:
+                    logger.warning("Identity refresh deadline reached; retaining validated identity")
             self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
             previous_alarm_snapshot = self.last_alarm_snapshot
             alarm_events = self._build_alarm_events(telemetry, collected_at)
@@ -418,6 +429,10 @@ class DataCollector:
         except Exception as e:
             self.last_failed_collection_at = datetime.now(timezone.utc)
             self.consecutive_collection_failures += 1
+            try:
+                self._queue_health(datetime.now(timezone.utc))
+            except Exception as health_error:
+                logger.error("Cannot persist health evidence: %s", health_error)
             logger.error(f"Error collecting data: {e}")
     
     @tracked_job
@@ -527,7 +542,6 @@ class DataCollector:
                 self.spool_last_drain_error = "Influx write failed"
                 return False
 
-            self.telemetry_spool.mark_acknowledged(batch)
             self.last_write_ack_at = datetime.now(timezone.utc)
             verified = await self._verify_and_drain_spool_rows(batch)
             if not verified:
@@ -608,6 +622,7 @@ class DataCollector:
             for field in ALARM_TRANSITION_FIELDS
         }
 
+        self.last_alarm_snapshot = dict(self.last_alarm_snapshot) if self.last_alarm_snapshot is not None else None
         initial_fields = {k for k in ALARM_BIT_FIELDS if self.last_alarm_snapshot is None or self.last_alarm_snapshot.get(k) is None}
         if self.last_alarm_snapshot is None:
             self.last_alarm_snapshot = {}
@@ -764,9 +779,9 @@ class DataCollector:
         critical = ("active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS)
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
         return {"schemaVersion": 1,
-            "collector": "stopped" if not self.is_running and self.started_at else ("degraded" if missing or not self.is_collection_fresh() else "running"),
+            "collector": "stopped" if not self.is_running and self.started_at else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
-            "clock": "unknown", "missingCriticalFields": missing,
+            "clock": ("clock_invalid" if abs((time.time() - self._clock_anchor[0]) - (time.monotonic() - self._clock_anchor[1])) > 120 else ("synchronized" if os.path.exists("/run/systemd/timesync/synchronized") else "unknown")), "missingCriticalFields": missing,
             "identity": "validated" if (self.device_info or {}).get("serial_number") else "partial",
             "sourceTime": self.last_successful_collection_at.isoformat() if self.last_successful_collection_at else None}
 
@@ -808,6 +823,8 @@ class DataCollector:
             and (influxdb_writer.is_connected() or self.telemetry_spool is not None)
             and self.is_collection_fresh()
             and storage_healthy
+            and (not self.field_observations or not self.health_dimensions()["missingCriticalFields"])
+            and (not self.telemetry_spool or self.telemetry_spool.stats()["storage_state"] != "rejecting")
         )
     
     def get_status(self) -> Dict[str, Any]:

@@ -1,7 +1,5 @@
 """Optional per-device durable alarm inbox client; no production calls at import."""
 import asyncio
-import hashlib
-import json
 import os
 import requests
 

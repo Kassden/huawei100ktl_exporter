@@ -290,10 +290,10 @@ class TelemetrySpool:
 
     def mark_drained(self, records: Iterable[SpoolRecord]):
         self._require_conn()
-        self.conn.executemany(
-            "DELETE FROM telemetry_spool WHERE id = ? AND status = 'acknowledged'",
-            [(record.id,) for record in records],
-        )
+        with self.transaction():
+            for record in records:
+                self.conn.execute("DELETE FROM telemetry_spool WHERE id = ? AND status = 'acknowledged'", (record.id,))
+                self.conn.execute("DELETE FROM collector_state WHERE key = ?", ("alarm_receipt:" + record.payload_hash,))
         self.cleanup_identities()
         wal_path = Path(f"{self.path}-wal")
         if wal_path.exists() and wal_path.stat().st_size > 64 * 1024 * 1024:
