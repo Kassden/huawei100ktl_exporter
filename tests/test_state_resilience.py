@@ -194,3 +194,19 @@ class ResilienceTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(client.health_state, 'degraded')
         asyncio.run(run())
+
+    def test_write_error_classification_requires_point_diagnostic(self):
+        from influxdb_writer import InfluxDBWriter
+        from influxdb_client.rest import ApiException
+        c = self.collector()
+        self.point(c)
+        writer = InfluxDBWriter()
+        writer._connected = True
+        writer.client = Mock()
+        writer.write_api = Mock()
+        for status, body, kind in [(401, '', 'auth'), (403, '', 'auth'), (429, '', 'retryable'), (503, '', 'retryable'), (413, '', 'split'), (400, 'bad request configuration', 'retryable'), (422, 'field type conflict', 'invalid')]:
+            error = ApiException(status=status)
+            error.body = body
+            writer.write_api.write.side_effect = error
+            result = asyncio.run(writer.write_spool_records(c.telemetry_spool.pending_batch()))
+            self.assertEqual(result.kind, kind)
