@@ -27,6 +27,52 @@ class ReviewRegressions(unittest.TestCase):
         with patch('data_collector.time.time', return_value=1700003700), patch('data_collector.time.monotonic', return_value=120), patch.object(collector, '_read_clock_sync_marker', return_value=2):
             self.assertEqual(collector.clock_state(), 'synchronized')
 
+    def test_clock_jump_back_does_not_clear_invalid_without_new_sync(self):
+        collector = DataCollector()
+        collector._clock_anchor = (1000, 10)
+        collector._clock_sync_marker = 1
+        with patch.object(collector, '_read_clock_sync_marker', return_value=1), patch('data_collector.time.monotonic', return_value=20):
+            with patch('data_collector.time.time', return_value=2000):
+                self.assertEqual(collector.clock_state(), 'clock_invalid')
+            with patch('data_collector.time.time', return_value=1010):
+                self.assertEqual(collector.clock_state(), 'clock_invalid')
+        with patch.object(collector, '_read_clock_sync_marker', return_value=2):
+            self.assertEqual(collector.clock_state(), 'synchronized')
+
+    def test_failed_shutdown_dominates_running_boolean(self):
+        async def run():
+            collector = DataCollector()
+            collector.is_running = True
+            with patch.object(collector.modbus_client, 'close', side_effect=RuntimeError('shutdown failed')):
+                with self.assertRaises(RuntimeError):
+                    await collector.stop()
+            self.assertEqual(collector.health_dimensions()['collector'], 'failed')
+        asyncio.run(run())
+
+    def test_actual_pymodbus_cancellation_cannot_continue_field_loop(self):
+        async def run(method):
+            async def connect_without_network(client):
+                client.ctx.transport = Mock()
+                return True
+            collector = DataCollector()
+            collector.COLLECTION_BUDGET_SECONDS = .03
+            collector.IDENTITY_BUDGET_SECONDS = .03
+            wrapper = HuaweiModbusClient('127.0.0.1', 502, 1, timeout=1)
+            with patch.object(AsyncModbusTcpClient, 'connect', connect_without_network):
+                await wrapper.connect()
+            collector.modbus_client = wrapper
+            with patch.object(wrapper.client.ctx, 'pdu_send') as send:
+                started = asyncio.get_running_loop().time()
+                with self.assertRaises(TimeoutError):
+                    await getattr(collector, method)()
+                self.assertLess(asyncio.get_running_loop().time() - started, .5)
+                self.assertEqual(send.call_count, 1)
+            wrapper.close()
+        for method in ('_collect_telemetry_data', '_collect_device_info'):
+            asyncio.run(run(method))
+
+
+
     def test_start_failure_and_closed_spool_remain_explicitly_readable(self):
         collector = DataCollector()
         self.assertEqual(collector.health_dimensions()['collector'], 'stopped')

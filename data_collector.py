@@ -300,13 +300,32 @@ class DataCollector:
         else:
             return regs[0] if len(regs) == 1 else regs
     
+    COLLECTION_BUDGET_SECONDS = 45
+    IDENTITY_BUDGET_SECONDS = 20
+
+    @staticmethod
+    def _check_deadline(deadline):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Collection monotonic deadline reached")
+
+    async def _deadline_read(self, deadline, address, count):
+        self._check_deadline(deadline)
+        try:
+            async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                return await self.modbus_client.read_holding_registers(address, count)
+        finally:
+            # PyModbus may translate CancelledError into an ordinary exception.
+            # Check even on errors so per-field isolation cannot swallow expiry.
+            self._check_deadline(deadline)
+
     async def _collect_device_info(self):
         """Collect static device information"""
         try:
+            deadline = time.monotonic() + self.IDENTITY_BUDGET_SECONDS
             device_info = {}
             for key, spec in DEVICE_MAP.items():
                 try:
-                    regs = await self.modbus_client.read_holding_registers(spec["address"], spec["count"])
+                    regs = await self._deadline_read(deadline, spec["address"], spec["count"])
                     value = self._parse_device_value(regs, spec["type"])
                     
                     # Apply scaling if specified and value is numeric
@@ -314,6 +333,8 @@ class DataCollector:
                         value = round(value * spec["scale"], 6)
                         
                     device_info[key] = value
+                except TimeoutError:
+                    raise
                 except Exception as e:
                     logger.warning(f"Failed to read device info {key}: {e}")
                     device_info[key] = None
@@ -326,6 +347,8 @@ class DataCollector:
                 self.telemetry_spool.set_state("device_identity", self.device_info)
             logger.info(f"Device info collected: {device_info}")
             
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.error(f"Failed to collect device info: {e}")
             if os.getenv("EXPECTED_DEVICE_SERIAL"):
@@ -348,24 +371,28 @@ class DataCollector:
     
     async def _collect_telemetry_data(self) -> Dict[str, Any]:
         """Collect current telemetry data from the inverter"""
+        deadline = time.monotonic() + self.COLLECTION_BUDGET_SECONDS
         telemetry = {}
         failed_count = 0
         pv_block = None
         
         for key, spec in TELEMETRY_MAP.items():
+            self._check_deadline(deadline)
             try:
                 # The map defines a contiguous 40-register PV range only.
                 # Never span undocumented gaps; isolate unsupported blocks.
                 if key == "pv1_voltage":
                     try:
-                        pv_block = await self.modbus_client.read_holding_registers(32016, 40)
+                        pv_block = await self._deadline_read(deadline, 32016, 40)
+                    except TimeoutError:
+                        raise
                     except Exception:
                         pv_block = None
                 if key.startswith("pv") and pv_block is not None:
                     offset = spec["address"] - 32016
                     regs = pv_block[offset:offset + spec["count"]]
                 else:
-                    regs = await self.modbus_client.read_holding_registers(spec["address"], spec["count"])
+                    regs = await self._deadline_read(deadline, spec["address"], spec["count"])
                 value = self._parse_telemetry_value(regs, spec["type"])
                 
                 if value is not None and isinstance(value, (int, float)):
@@ -375,6 +402,8 @@ class DataCollector:
                     
                 telemetry[key] = value
                     
+            except TimeoutError:
+                raise
             except Exception as e:
                 logger.warning(f"Failed to read telemetry {key}: {e}")
                 telemetry[key] = None
@@ -817,8 +846,11 @@ class DataCollector:
             # wall clock on a Pi without an RTC. Re-anchor once per new marker.
             self._clock_anchor = (wall, monotonic)
             self._clock_sync_marker = marker
+            self._clock_invalid = False
         drift = abs((wall - self._clock_anchor[0]) - (monotonic - self._clock_anchor[1]))
         if drift > 120:
+            self._clock_invalid = True
+        if getattr(self, '_clock_invalid', False):
             return 'clock_invalid'
         return 'synchronized' if marker is not None else 'unknown'
 
@@ -827,7 +859,7 @@ class DataCollector:
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
         return {"schemaVersion": 1,
             "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
-            "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state == "stopping" else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
+            "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state in ("failed", "stopping") else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
             "clock": self.clock_state(), "missingCriticalFields": missing,
             "identity": "validated" if (self.device_info or {}).get("serial_number") else "partial",
