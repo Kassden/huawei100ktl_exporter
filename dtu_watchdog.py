@@ -52,6 +52,11 @@ class DtuWatchdog:
         self.runner = runner or self.default_runner
         self.now = now
         self.state = self.load_state()
+        self.monotonic = time.monotonic if now is time.time else now
+        try:
+            self.boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        except OSError:
+            self.boot_id = None
 
     def evaluate(self) -> Dict[str, object]:
         gateway = self.check_command(["ping", "-c", "1", "-W", "5", self.config.gateway_ip])
@@ -226,7 +231,7 @@ class DtuWatchdog:
         connection = self.config.networkmanager_connection
         assert connection is not None
         now = self.now()
-        self.state["last_modem_reconnect"] = now
+        self.record_action("last_modem_reconnect")
         self.state.setdefault("modem_reconnects", []).append(now)
         self.save_state()  # consume budget before an uncertain side effect
         down = self.run_command(["nmcli", "connection", "down", connection], 20)
@@ -270,7 +275,7 @@ class DtuWatchdog:
             return f"skipped USB modem reset: {exc}"
 
         now = self.now()
-        self.state["last_usb_reset"] = now
+        self.record_action("last_usb_reset")
         self.state.setdefault("usb_resets", []).append(now)
         self.save_state()
         result = self.run_command(["usbreset", f"{bus:03d}/{number:03d}"], 30)
@@ -334,7 +339,7 @@ class DtuWatchdog:
             if result.returncode != 0:
                 return f"skipped modem VBUS cycle: failed to arm power-on timer {suffix}"
         now = self.now()
-        self.state["last_vbus_cycle"] = now
+        self.record_action("last_vbus_cycle")
         self.state.setdefault("vbus_cycles", []).append(now)
         self.save_state()
         result = self.run_command(["/usr/sbin/uhubctl", "-l", hub_name, "-a", "off"], 20)
@@ -343,16 +348,28 @@ class DtuWatchdog:
         return f"cycled modem VBUS on hub {hub_name}; power-on timers armed"
 
     def restart_tailscale(self) -> str:
-        self.state["last_tailscale_restart"] = self.now()
+        self.record_action("last_tailscale_restart")
         self.save_state()
         result = self.run_command(["systemctl", "restart", "tailscaled"], 20)
         if result.returncode != 0:
             return f"failed to restart tailscaled: {self.compact_output(result.stderr) or result.returncode}"
         return "restarted tailscaled"
 
+    def record_action(self, key):
+        self.state[key] = self.now()
+        self.state.setdefault("action_clocks", {})[key] = {
+            "boot_id": self.boot_id, "monotonic": self.monotonic()}
+
     def cooldown_elapsed(self, key: str, seconds: int) -> bool:
         last = self.state.get(key)
-        return not last or self.now() - float(last) >= seconds
+        if not last:
+            return True
+        clock = self.state.get("action_clocks", {}).get(key, {})
+        if self.boot_id and clock.get("boot_id") == self.boot_id:
+            elapsed = self.monotonic() - clock["monotonic"]
+        else:
+            elapsed = self.now() - float(last)
+        return elapsed >= seconds
 
     def check_command(self, command: List[str]) -> bool:
         return self.run_command(command, 10).returncode == 0
