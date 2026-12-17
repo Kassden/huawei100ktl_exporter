@@ -11,10 +11,22 @@ from modbus_client import HuaweiModbusClient
 from pymodbus.client import AsyncModbusTcpClient
 from telemetry_spool import TelemetrySpool
 from data_collector import DataCollector
-from unittest.mock import patch
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_first_verified_ntp_sync_reanchors_but_unverified_later_jump_is_invalid(self):
+        collector = DataCollector()
+        collector._clock_anchor = (1000, 10)
+        collector._clock_sync_marker = None
+        with patch('data_collector.time.time', return_value=2000), patch('data_collector.time.monotonic', return_value=20), patch.object(collector, '_read_clock_sync_marker', return_value=None):
+            self.assertEqual(collector.clock_state(), 'clock_invalid')
+        with patch('data_collector.time.time', return_value=1700000000), patch('data_collector.time.monotonic', return_value=20), patch.object(collector, '_read_clock_sync_marker', return_value=1):
+            self.assertEqual(collector.clock_state(), 'synchronized')
+        with patch('data_collector.time.time', return_value=1700003700), patch('data_collector.time.monotonic', return_value=120), patch.object(collector, '_read_clock_sync_marker', return_value=1):
+            self.assertEqual(collector.clock_state(), 'clock_invalid')
+        with patch('data_collector.time.time', return_value=1700003700), patch('data_collector.time.monotonic', return_value=120), patch.object(collector, '_read_clock_sync_marker', return_value=2):
+            self.assertEqual(collector.clock_state(), 'synchronized')
+
     def test_start_failure_and_closed_spool_remain_explicitly_readable(self):
         collector = DataCollector()
         self.assertEqual(collector.health_dimensions()['collector'], 'stopped')
