@@ -138,6 +138,7 @@ class TelemetrySpool:
         # Maintenance must also progress when the cloud is healthy and the queue
         # is empty, or an old identity ledger alone can lock out collection.
         self.cleanup_identities()
+        self._checkpoint_pressure()
         try:
             with self.transaction():
                 for point in points:
@@ -393,7 +394,14 @@ class TelemetrySpool:
         if self.conn is None:
             raise RuntimeError("Telemetry spool is not open")
 
+    def _checkpoint_pressure(self):
+        # Checkpoint before BEGIN: never checkpoint an active collection or
+        # discard WAL still pinned by a reader. A busy checkpoint stays counted.
+        if not self.conn.in_transaction and self._capacity_bytes() >= self.max_bytes * .8:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def _check_capacity(self):
+        self._checkpoint_pressure()
         if self._capacity_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes:
             self.rejected_points += 1
             if not self.conn.in_transaction:
