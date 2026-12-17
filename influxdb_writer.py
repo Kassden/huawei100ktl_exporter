@@ -69,6 +69,7 @@ class InfluxDBWriter:
                 url=config.influxdb.url,
                 token=config.influxdb.token,
                 org=config.influxdb.org,
+                enable_gzip=True,
                 timeout=config.influxdb.timeout * 1000  # Convert to milliseconds
             )
             
@@ -317,7 +318,7 @@ class InfluxDBWriter:
             points = [self._create_point(tp) for tp in telemetry_points]
             
             # Write points to InfluxDB
-            success = self.write_api.write(
+            success = await asyncio.to_thread(self.write_api.write,
                 bucket=config.influxdb.bucket,
                 org=config.influxdb.org,
                 record=points
@@ -358,7 +359,7 @@ class InfluxDBWriter:
 
         try:
             points = [self._create_alarm_event_point(event) for event in alarm_events]
-            self.write_api.write(
+            await asyncio.to_thread(self.write_api.write,
                 bucket=config.influxdb.bucket,
                 org=config.influxdb.org,
                 record=points,
@@ -387,7 +388,7 @@ class InfluxDBWriter:
             return {"status": "disconnected", "error": "No client initialized"}
         
         try:
-            ready = self.client.ping()
+            ready = await asyncio.to_thread(self.client.ping)
             if ready:
                 return {"status": "healthy", "url": config.influxdb.url, "org": config.influxdb.org}
             else:

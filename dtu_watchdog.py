@@ -67,12 +67,19 @@ class DtuWatchdog:
         tailscaled = self.check_command(["systemctl", "is-active", "--quiet", "tailscaled"])
         tunnel = self.json_evidence(["tailscale", "status", "--json"])
         tailscale_status = tunnel.get("BackendState") == "Running" and tunnel.get("Self", {}).get("Online") is True
-        tailscale_netcheck_result = self.run_command(["tailscale", "netcheck", "--format=json"], 10)
+        cached = self.state.get("netcheck_evidence", {})
+        age = self.now() - cached.get("observed_at", 0)
+        if tailscale_status and 0 <= age < 300 and cached.get("healthy"):
+            tailscale_netcheck_result = subprocess.CompletedProcess([], 0, stdout=cached["body"])
+        else:
+            tailscale_netcheck_result = self.run_command(["tailscale", "netcheck", "--format=json"], 10)
         try:
             netcheck = json.loads(tailscale_netcheck_result.stdout)
         except (ValueError, TypeError):
             netcheck = {}
         tailscale_netcheck = tailscale_netcheck_result.returncode == 0 and any(netcheck.get(k) is True for k in ("UDP", "IPv4", "IPv6"))
+        if not (tailscale_status and 0 <= age < 300 and cached.get("healthy")):
+            self.state["netcheck_evidence"] = {"observed_at": self.now(), "body": (tailscale_netcheck_result.stdout or "")[:65536], "healthy": tailscale_netcheck}
         tailscale_control_dns = self.check_command(["getent", "hosts", self.config.tailscale_control_host])
         throttled = self.run_text(["vcgencmd", "get_throttled"], 5)
         route_to_internet = self.run_text(["ip", "route", "get", "1.1.1.1"], 5)
