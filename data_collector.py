@@ -1,3 +1,4 @@
+import alarm_ingest
 import logging
 import asyncio
 from dataclasses import dataclass
@@ -541,11 +542,20 @@ class DataCollector:
             else:
                 self.telemetry_spool.mark_verification_error([record], "Influx readback verification failed")
         if verified:
-            self.telemetry_spool.mark_drained(verified)
+            alarms = [r for r in verified if r.measurement == config.influxdb.alarm_events_measurement]
+            accepted = await alarm_ingest.deliver(alarms) if alarms else set()
+            for record in alarms:
+                if record.payload_hash in accepted:
+                    self.telemetry_spool.set_state("alarm_receipt:" + record.payload_hash, {"accepted": True})
+            drainable = [r for r in verified if r not in alarms or self.telemetry_spool.get_state("alarm_receipt:" + r.payload_hash)]
+            self.telemetry_spool.mark_drained(drainable)
+            for record in alarms:
+                if record not in drainable:
+                    self.telemetry_spool.mark_verification_error([record], "alarm inbox receipt pending")
             self.last_cloud_readback_at = datetime.now(timezone.utc)
             latest = max(record.source_ts for record in verified)
             self.last_verified_source_ts = max(self.last_verified_source_ts or latest, latest)
-        all_verified = len(verified) == len(records)
+        all_verified = len(verified) == len(records) and (not verified or len(drainable) == len(records))
         if not all_verified:
             self.last_failed_upload_at = datetime.now(timezone.utc)
             self.consecutive_upload_failures += 1
@@ -560,21 +570,30 @@ class DataCollector:
             for field in ALARM_TRANSITION_FIELDS
         }
 
+        initial_fields = {k for k in ALARM_BIT_FIELDS if self.last_alarm_snapshot is None or self.last_alarm_snapshot.get(k) is None}
         if self.last_alarm_snapshot is None:
-            self.last_alarm_snapshot = snapshot
-            return []
+            self.last_alarm_snapshot = {}
+        for field in initial_fields:
+            if snapshot.get(field) is not None:
+                self.last_alarm_snapshot[field] = 0.0
+        # A missing register never erases its last-valid observation.
+        snapshot = {k: v if v is not None else self.last_alarm_snapshot.get(k) for k, v in snapshot.items()}
 
         events: List[AlarmEventPoint] = []
         decoded_alarm_events = self._build_decoded_alarm_bit_events(
             snapshot,
             timestamp,
         )
+        for event in decoded_alarm_events:
+            event.initial_active = event.source_field in initial_fields
+            if event.initial_active:
+                event.previous_value = None
         events.extend(decoded_alarm_events)
 
         for field in STATE_TRANSITION_FIELDS:
             previous_value = self.last_alarm_snapshot.get(field)
             current_value = snapshot.get(field)
-            if previous_value == current_value:
+            if previous_value is None or current_value is None or previous_value == current_value:
                 continue
 
             events.append(
@@ -650,7 +669,7 @@ class DataCollector:
     ) -> Optional[AlarmEventPoint]:
         previous_value = self.last_alarm_snapshot.get("highest_priority_alarm_code")
         current_value = snapshot.get("highest_priority_alarm_code")
-        if previous_value == current_value:
+        if current_value is None or previous_value == current_value or (previous_value is None and not current_value):
             return None
 
         return AlarmEventPoint(

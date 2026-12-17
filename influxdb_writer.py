@@ -33,6 +33,7 @@ class AlarmEventPoint:
     current_value: Optional[float]
     alarm_code: int
     severity: str
+    initial_active: bool = False
     source_bit: Optional[int] = None
     decoded_alarm_title: Optional[str] = None
     decoded_alarm_source_name_zh: Optional[str] = None
@@ -154,6 +155,8 @@ class InfluxDBWriter:
             .time(event.timestamp, WritePrecision.S)
         )
         point = point.field("alarm_code", float(event.alarm_code))
+        if event.initial_active:
+            point = point.field("initial_active", True)
         if event.previous_value is not None:
             point = point.field("previous_value", float(event.previous_value))
         if event.current_value is not None:
@@ -189,6 +192,8 @@ class InfluxDBWriter:
 
     def alarm_event_fields(self, event: AlarmEventPoint) -> Dict[str, Any]:
         fields: Dict[str, Any] = {"alarm_code": float(event.alarm_code)}
+        if event.initial_active:
+            fields["initial_active"] = True
         if event.previous_value is not None:
             fields["previous_value"] = float(event.previous_value)
         if event.current_value is not None:
