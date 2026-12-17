@@ -62,11 +62,17 @@ class DtuWatchdog:
                 "--max-time", "5", self.config.cloud_probe_url,
             ])
         general = internet_ping or cloud_reachable is True
-        exporter = self.check_command(["curl", "-fsS", "--max-time", "5", self.config.exporter_health_url])
+        exporter_body = self.json_evidence(["curl", "-fsS", "--max-time", "5", self.config.exporter_health_url])
+        exporter = exporter_body.get("status") == "healthy"
         tailscaled = self.check_command(["systemctl", "is-active", "--quiet", "tailscaled"])
-        tailscale_status = self.check_command(["tailscale", "status", "--json"])
+        tunnel = self.json_evidence(["tailscale", "status", "--json"])
+        tailscale_status = tunnel.get("BackendState") == "Running" and tunnel.get("Self", {}).get("Online") is True
         tailscale_netcheck_result = self.run_command(["tailscale", "netcheck", "--format=json"], 10)
-        tailscale_netcheck = tailscale_netcheck_result.returncode == 0
+        try:
+            netcheck = json.loads(tailscale_netcheck_result.stdout)
+        except (ValueError, TypeError):
+            netcheck = {}
+        tailscale_netcheck = tailscale_netcheck_result.returncode == 0 and any(netcheck.get(k) is True for k in ("UDP", "IPv4", "IPv6"))
         tailscale_control_dns = self.check_command(["getent", "hosts", self.config.tailscale_control_host])
         throttled = self.run_text(["vcgencmd", "get_throttled"], 5)
         route_to_internet = self.run_text(["ip", "route", "get", "1.1.1.1"], 5)
@@ -112,6 +118,10 @@ class DtuWatchdog:
 
         result = {
             "mode": self.config.mode,
+            "phase": "acting" if actions else ("monitoring" if general else "backoff"),
+            "observed_at": self.now(),
+            "tailscale_reason": tunnel.get("BackendState", "unknown"),
+            "exporter_evidence": exporter_body,
             "gateway": "healthy" if gateway else "degraded",
             "general_connectivity": "healthy" if general else "degraded",
             "internet_ping": "healthy" if internet_ping else "degraded",
@@ -140,6 +150,16 @@ class DtuWatchdog:
             self.append_event(result)
         self.save_state()
         return result
+
+    def json_evidence(self, command):
+        result = self.run_command(command, 6)
+        if result.returncode != 0 or len(result.stdout or "") > 65536:
+            return {"reason": "probe_failed_or_oversized"}
+        try:
+            value = json.loads(result.stdout)
+            return value if isinstance(value, dict) else {"reason": "malformed"}
+        except (ValueError, TypeError):
+            return {"reason": "malformed"}
 
     def update_counter(self, key: str, degraded: bool) -> None:
         if degraded:
