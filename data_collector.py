@@ -153,6 +153,7 @@ class DataCollector:
         self.consecutive_upload_failures = 0
         self.dropped_points = 0
         self.dropped_alarm_events = 0
+        self.last_alarm_observations = {}
         self.last_alarm_snapshot: Optional[Dict[str, Optional[float]]] = None
         self.telemetry_spool: Optional[TelemetrySpool] = None
         self._spool_drain_lock = asyncio.Lock()
@@ -186,6 +187,7 @@ class DataCollector:
                     batch_bytes=config.spool.batch_bytes,
                 ).open()
                 self.device_info = self.telemetry_spool.get_state("device_identity") or {}
+                self.last_alarm_observations = self.telemetry_spool.get_state("last_alarm_observations") or {}
                 persisted_snapshot = self.telemetry_spool.get_state("last_alarm_snapshot")
                 if persisted_snapshot:
                     self.last_alarm_snapshot = {
@@ -382,6 +384,7 @@ class DataCollector:
                 except TimeoutError:
                     logger.warning("Identity refresh deadline reached; retaining validated identity")
             self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
+            alarm_observations = {**self.last_alarm_observations, **{k: {"value": telemetry[k], "sourceTime": collected_at.isoformat()} for k in ALARM_TRANSITION_FIELDS if telemetry.get(k) is not None}}
             previous_alarm_snapshot = self.last_alarm_snapshot
             alarm_events = self._build_alarm_events(telemetry, collected_at)
             
@@ -400,6 +403,7 @@ class DataCollector:
                         [self._spool_point_payload(point)]
                         + [self._spool_alarm_payload(event) for event in alarm_events],
                         self.last_alarm_snapshot,
+                        alarm_observations,
                     )
                 except Exception:
                     self.last_alarm_snapshot = previous_alarm_snapshot
@@ -417,6 +421,7 @@ class DataCollector:
                         logger.error("Alarm event buffer full; dropping oldest event before appending")
                     self.alarm_event_buffer.append(event)
 
+            self.last_alarm_observations = alarm_observations
             self.last_successful_collection_at = point.timestamp
             self.consecutive_collection_failures = 0
             self._queue_health(collected_at)
@@ -833,6 +838,7 @@ class DataCollector:
         status = {
             "dimensions": self.health_dimensions(),
             "field_observations": self.field_observations,
+            "last_valid_alarm_observations": self.last_alarm_observations,
             "running": self.is_running,
             "ready": self.is_ready(),
             "buffer_size": len(self.data_buffer),

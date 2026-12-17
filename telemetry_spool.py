@@ -133,12 +133,14 @@ class TelemetrySpool:
             self.conn.execute("ROLLBACK")
             raise
 
-    def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any]):
+    def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any], alarm_observations=None):
         try:
             with self.transaction():
                 for point in points:
                     self.enqueue(**point)
                 self.set_state("last_alarm_snapshot", alarm_snapshot)
+                if alarm_observations is not None:
+                    self.set_state("last_alarm_observations", alarm_observations)
         except Exception:
             self.set_state("pressure", {"rejected": self.rejected_points})
             raise
