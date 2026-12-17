@@ -482,8 +482,7 @@ class DataCollector:
                 self.last_successful_upload_at = datetime.now(timezone.utc)
             return acknowledged_verified
         try:
-            if not await influxdb_writer.write_spool_records(batch):
-                self.telemetry_spool.mark_pending_error(batch, "Influx write failed")
+            if not await self._write_isolated(batch):
                 self.last_failed_upload_at = datetime.now(timezone.utc)
                 self.consecutive_upload_failures += 1
                 self.spool_last_drain_error = "Influx write failed"
@@ -507,6 +506,28 @@ class DataCollector:
             self.spool_last_drain_error = str(e)
             logger.error("Error draining telemetry spool: %s", e)
             return False
+
+    async def _write_isolated(self, batch, budget=None):
+        budget = budget if budget is not None else [15]
+        if budget[0] <= 0:
+            self.telemetry_spool.mark_pending_error(batch, "split budget exhausted")
+            return False
+        budget[0] -= 1
+        result = await influxdb_writer.write_spool_records(batch)
+        if result:
+            self.telemetry_spool.mark_acknowledged(batch)
+            return True
+        kind = getattr(result, "kind", "retryable")
+        if kind in ("split", "invalid") and len(batch) > 1:
+            mid = len(batch) // 2
+            left = await self._write_isolated(batch[:mid], budget)
+            right = await self._write_isolated(batch[mid:], budget)
+            return left and right
+        if kind == "invalid" and len(batch) == 1:
+            self.telemetry_spool.quarantine(batch[0], getattr(result, "reason", "invalid point"))
+        else:
+            self.telemetry_spool.mark_pending_error(batch, getattr(result, "reason", "write failed"), getattr(result, "retry_after", 5))
+        return False
 
     async def _verify_and_drain_spool_rows(self, records):
         assert self.telemetry_spool is not None

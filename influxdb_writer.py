@@ -38,6 +38,16 @@ class AlarmEventPoint:
     decoded_alarm_source_name_zh: Optional[str] = None
     decoded_huawei_severity: Optional[str] = None
 
+@dataclass(frozen=True)
+class UploadResult:
+    kind: str
+    reason: str = ""
+    retry_after: float = 5
+
+    def __bool__(self):
+        return self.kind == "accepted"
+
+
 class InfluxDBWriter:
     """Async InfluxDB client for writing solar inverter telemetry"""
     
@@ -195,11 +205,11 @@ class InfluxDBWriter:
 
     async def write_spool_records(self, records: List[SpoolRecord]) -> bool:
         if not records:
-            return True
+            return UploadResult("accepted")
         if not self.is_connected():
             logger.warning("Not connected to InfluxDB, attempting to reconnect...")
             if not await self.connect():
-                return False
+                return UploadResult("retryable")
         try:
             await asyncio.to_thread(
                 self.write_api.write,
@@ -209,13 +219,18 @@ class InfluxDBWriter:
                 write_precision=WritePrecision.S,
             )
             logger.info("Synchronously wrote %s spooled points to InfluxDB", len(records))
-            return True
+            return UploadResult("accepted")
         except ApiException as e:
-            logger.error(f"InfluxDB API error while writing spooled records: {e}")
-            return False
+            status = e.status
+            kind = "auth" if status in (401, 403) else "split" if status == 413 else "invalid" if status in (400, 422) else "retryable"
+            try:
+                delay = min(3600, max(5, float((e.headers or {}).get("Retry-After", 5))))
+            except (ValueError, TypeError):
+                delay = 60
+            return UploadResult(kind, f"Influx HTTP {status}", delay)
         except Exception as e:
             logger.error(f"Error writing spooled records to InfluxDB: {e}")
-            return False
+            return UploadResult("retryable")
 
     async def verify_spool_records(self, records: List[SpoolRecord]) -> bool:
         return all(await self.verify_spool_record_results(records))

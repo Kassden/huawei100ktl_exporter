@@ -274,10 +274,10 @@ class TelemetrySpool:
             [(retry_at, error[:500], record.id) for record in records],
         )
 
-    def mark_pending_error(self, records: Iterable[SpoolRecord], error: str):
+    def mark_pending_error(self, records: Iterable[SpoolRecord], error: str, retry_after=5):
         self._require_conn()
         now = datetime.now(timezone.utc)
-        retry_at = now.timestamp() + 5
+        retry_at = now.timestamp() + min(3600, max(5, retry_after))
         retry_text = datetime.fromtimestamp(retry_at, tz=timezone.utc).isoformat()
         self.conn.executemany(
             """
