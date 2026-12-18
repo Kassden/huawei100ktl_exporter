@@ -90,6 +90,15 @@ non-writable storage, or no writer when operating without a spool. Public Modbus
 `port_open` is transport evidence; status retains responding/degraded/unverified.
 Closing Modbus explicitly sets disconnected.
 
+Identity validation exposes not_required/unverified/confirmed/mismatch separately
+from metadata completeness. Cached identity cannot authorize a required serial.
+A successful serial observation records current-connection provenance and time,
+bound to that client and connection generation. Connect/close changes the
+generation, invalidating confirmation; required identity is read again before
+buffering after reconnection. Serial change clears prior-device cached metadata
+before merging fresh fields. Unreadable current serial retains dated/cache
+metadata as unverified and blocks readiness when the expected serial is required.
+
 Alarm baseline exposes uninitialized/partial/initialized and fields_known, derived
 from the retained per-field last-valid snapshot. It is persisted atomically with
 collection/events and reconstructed for legacy snapshots at startup. Missing
