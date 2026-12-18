@@ -33,10 +33,21 @@ class AlarmEventPoint:
     current_value: Optional[float]
     alarm_code: int
     severity: str
+    initial_active: bool = False
     source_bit: Optional[int] = None
     decoded_alarm_title: Optional[str] = None
     decoded_alarm_source_name_zh: Optional[str] = None
     decoded_huawei_severity: Optional[str] = None
+
+@dataclass(frozen=True)
+class UploadResult:
+    kind: str
+    reason: str = ""
+    retry_after: float = 5
+
+    def __bool__(self):
+        return self.kind == "accepted"
+
 
 class InfluxDBWriter:
     """Async InfluxDB client for writing solar inverter telemetry"""
@@ -44,13 +55,21 @@ class InfluxDBWriter:
     def __init__(self):
         self.client = None
         self.write_api = None
-        self._connected = False
+        self._initialized = False
+        self.lifecycle_state = "uninitialized"
+        self.delivery_state = "unknown"
+        self.last_acceptance_at = None
+        self.last_verification_at = None
         self.last_readback_error: Optional[str] = None
         
     async def connect(self) -> bool:
-        """Establish connection to InfluxDB"""
+        """Initialize local client resources; this establishes no delivery evidence."""
+        if self.is_initialized():
+            return True
+        self.lifecycle_state = "initializing"
         try:
             if not config.influxdb.token:
+                self.lifecycle_state = "configuration_missing"
                 logger.error("InfluxDB token not configured")
                 return False
                 
@@ -58,37 +77,35 @@ class InfluxDBWriter:
                 url=config.influxdb.url,
                 token=config.influxdb.token,
                 org=config.influxdb.org,
+                enable_gzip=True,
                 timeout=config.influxdb.timeout * 1000  # Convert to milliseconds
             )
             
-            # Test connection
-            ready = await asyncio.to_thread(self.client.ping)
-            if ready:
-                self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
-                self._connected = True
-                logger.info(f"Connected to InfluxDB at {config.influxdb.url}")
-                return True
-            else:
-                logger.error("InfluxDB ping failed")
-                return False
-                
+            self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
+            self._initialized = True
+            self.lifecycle_state = "initialized"
+            return True
+
         except Exception as e:
-            logger.error(f"Failed to connect to InfluxDB: {e}")
+            self.lifecycle_state = "initialization_failed"
+            self._initialized = False
+            logger.error(f"Failed to initialize InfluxDB: {e}")
             return False
     
     async def disconnect(self):
         """Close InfluxDB connection"""
-        if self.client:
-            try:
+        try:
+            if self.client:
                 self.client.close()
-                self._connected = False
-                logger.info("InfluxDB connection closed")
-            except Exception as e:
-                logger.error(f"Error closing InfluxDB connection: {e}")
-    
-    def is_connected(self) -> bool:
-        """Check if connected to InfluxDB"""
-        return self._connected and self.client is not None
+        finally:
+            self._initialized = False
+            self.client = None
+            self.write_api = None
+            self.lifecycle_state = "closed"
+
+    def is_initialized(self) -> bool:
+        """Whether local client and synchronous writer resources are initialized."""
+        return self._initialized and self.client is not None and self.write_api is not None
     
     def _create_point(self, telemetry_point: TelemetryPoint) -> Point:
         """Convert telemetry point to InfluxDB Point"""
@@ -144,6 +161,8 @@ class InfluxDBWriter:
             .time(event.timestamp, WritePrecision.S)
         )
         point = point.field("alarm_code", float(event.alarm_code))
+        if event.initial_active:
+            point = point.field("initial_active", True)
         if event.previous_value is not None:
             point = point.field("previous_value", float(event.previous_value))
         if event.current_value is not None:
@@ -179,6 +198,8 @@ class InfluxDBWriter:
 
     def alarm_event_fields(self, event: AlarmEventPoint) -> Dict[str, Any]:
         fields: Dict[str, Any] = {"alarm_code": float(event.alarm_code)}
+        if event.initial_active:
+            fields["initial_active"] = True
         if event.previous_value is not None:
             fields["previous_value"] = float(event.previous_value)
         if event.current_value is not None:
@@ -193,13 +214,14 @@ class InfluxDBWriter:
             fields["decoded_huawei_severity"] = event.decoded_huawei_severity
         return fields
 
-    async def write_spool_records(self, records: List[SpoolRecord]) -> bool:
+    async def write_spool_records(self, records: List[SpoolRecord]) -> UploadResult:
         if not records:
-            return True
-        if not self.is_connected():
-            logger.warning("Not connected to InfluxDB, attempting to reconnect...")
+            return UploadResult("accepted")
+        if not self.is_initialized():
+            logger.warning("InfluxDB client uninitialized; initializing...")
             if not await self.connect():
-                return False
+                return UploadResult("retryable", "Client initialization failed")
+        self.delivery_state = "writing"
         try:
             await asyncio.to_thread(
                 self.write_api.write,
@@ -208,14 +230,25 @@ class InfluxDBWriter:
                 record=[record.line_protocol for record in records],
                 write_precision=WritePrecision.S,
             )
+            self.delivery_state = "accepted_unverified"
+            self.last_acceptance_at = datetime.now(timezone.utc).isoformat()
             logger.info("Synchronously wrote %s spooled points to InfluxDB", len(records))
-            return True
+            return UploadResult("accepted")
         except ApiException as e:
-            logger.error(f"InfluxDB API error while writing spooled records: {e}")
-            return False
+            self.delivery_state = "write_failed"
+            status = e.status
+            detail = str(e.body or "").lower()
+            point_specific = any(marker in detail for marker in ("unable to parse", "field type conflict", "invalid field", "invalid boolean", "invalid number"))
+            kind = "auth" if status in (401, 403) else "split" if status == 413 else "invalid" if status in (400, 422) and point_specific else "retryable"
+            try:
+                delay = min(3600, max(5, float((e.headers or {}).get("Retry-After", 5))))
+            except (ValueError, TypeError):
+                delay = 60
+            return UploadResult(kind, f"Influx HTTP {status}", delay)
         except Exception as e:
+            self.delivery_state = "write_failed"
             logger.error(f"Error writing spooled records to InfluxDB: {e}")
-            return False
+            return UploadResult("retryable")
 
     async def verify_spool_records(self, records: List[SpoolRecord]) -> bool:
         return all(await self.verify_spool_record_results(records))
@@ -223,8 +256,9 @@ class InfluxDBWriter:
     async def verify_spool_record_results(self, records: List[SpoolRecord]) -> List[bool]:
         if not records:
             return []
-        if not self.client and not await self.connect():
-            self.last_readback_error = "InfluxDB unavailable"
+        if not self.is_initialized() and not await self.connect():
+            self.delivery_state = "readback_error"
+            self.last_readback_error = "InfluxDB client uninitialized"
             return [False] * len(records)
         self.last_readback_error = None
         semaphore = asyncio.Semaphore(4)
@@ -233,7 +267,12 @@ class InfluxDBWriter:
             async with semaphore:
                 return await self._verify_single_spool_record(self.client.query_api(), record)
 
-        return await asyncio.gather(*(verify_one(record) for record in records))
+        self.delivery_state = "verifying"
+        results = await asyncio.gather(*(verify_one(record) for record in records))
+        self.delivery_state = "verified" if all(results) else "readback_error" if self.last_readback_error else "not_visible"
+        if all(results):
+            self.last_verification_at = datetime.now(timezone.utc).isoformat()
+        return results
 
     async def _verify_single_spool_record(self, query_api, record: SpoolRecord) -> bool:
         source_ts = datetime.fromisoformat(record.source_ts.replace("Z", "+00:00"))
@@ -288,8 +327,8 @@ class InfluxDBWriter:
     
     async def write_points(self, telemetry_points: List[TelemetryPoint], retry_count: int = 0) -> bool:
         """Write multiple telemetry points to InfluxDB"""
-        if not self.is_connected():
-            logger.warning("Not connected to InfluxDB, attempting to reconnect...")
+        if not self.is_initialized():
+            logger.warning("InfluxDB client uninitialized; initializing...")
             if not await self.connect():
                 return False
         
@@ -297,19 +336,23 @@ class InfluxDBWriter:
             points = [self._create_point(tp) for tp in telemetry_points]
             
             # Write points to InfluxDB
-            success = self.write_api.write(
+            success = await asyncio.to_thread(self.write_api.write,
                 bucket=config.influxdb.bucket,
                 org=config.influxdb.org,
                 record=points
             )
             
+            self.delivery_state = "accepted_unverified"
+            self.last_acceptance_at = datetime.now(timezone.utc).isoformat()
             logger.info(f"Successfully wrote {len(points)} points to InfluxDB")
             return True
             
         except ApiException as e:
+            self.delivery_state = "write_failed"
             logger.error(f"InfluxDB API error: {e}")
             return False
         except Exception as e:
+            self.delivery_state = "write_failed"
             logger.error(f"Error writing to InfluxDB: {e}")
             
             # Retry logic
@@ -331,24 +374,28 @@ class InfluxDBWriter:
         if not alarm_events:
             return True
 
-        if not self.is_connected():
-            logger.warning("Not connected to InfluxDB, attempting to reconnect...")
+        if not self.is_initialized():
+            logger.warning("InfluxDB client uninitialized; initializing...")
             if not await self.connect():
                 return False
 
         try:
             points = [self._create_alarm_event_point(event) for event in alarm_events]
-            self.write_api.write(
+            await asyncio.to_thread(self.write_api.write,
                 bucket=config.influxdb.bucket,
                 org=config.influxdb.org,
                 record=points,
             )
+            self.delivery_state = "accepted_unverified"
+            self.last_acceptance_at = datetime.now(timezone.utc).isoformat()
             logger.info(f"Successfully wrote {len(points)} alarm events to InfluxDB")
             return True
         except ApiException as e:
+            self.delivery_state = "write_failed"
             logger.error(f"InfluxDB API error while writing alarm events: {e}")
             return False
         except Exception as e:
+            self.delivery_state = "write_failed"
             logger.error(f"Error writing alarm events to InfluxDB: {e}")
 
             if retry_count < config.exporter.retry_attempts:
@@ -361,19 +408,25 @@ class InfluxDBWriter:
                 return await self.write_alarm_events(alarm_events, retry_count + 1)
             return False
     
+    def evidence(self):
+        return {"lifecycle": self.lifecycle_state, "initialized": self.is_initialized(),
+                "delivery": self.delivery_state, "last_acceptance_at": self.last_acceptance_at,
+                "last_verification_at": self.last_verification_at,
+                "last_readback_error": self.last_readback_error}
+
     async def health_check(self) -> Dict[str, Any]:
         """Check InfluxDB connection health"""
         if not self.client:
-            return {"status": "disconnected", "error": "No client initialized"}
+            return {**self.evidence(), "status": "uninitialized", "error": "No client initialized"}
         
         try:
-            ready = self.client.ping()
+            ready = await asyncio.to_thread(self.client.ping)
             if ready:
-                return {"status": "healthy", "url": config.influxdb.url, "org": config.influxdb.org}
+                return {**self.evidence(), "status": "ping_responding", "probe_scope": "ping_only", "url": config.influxdb.url, "org": config.influxdb.org}
             else:
-                return {"status": "unhealthy", "error": "Ping failed"}
+                return {**self.evidence(), "status": "ping_failed", "error": "Ping failed"}
         except Exception as e:
-            return {"status": "error", "error": str(e)}
+            return {**self.evidence(), "status": "probe_error", "error": str(e)}
 
 # Global InfluxDB writer instance
 influxdb_writer = InfluxDBWriter()

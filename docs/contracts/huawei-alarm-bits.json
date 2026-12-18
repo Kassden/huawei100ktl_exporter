@@ -1,0 +1,541 @@
+{
+  "version": 1,
+  "source": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29)",
+  "registers": {
+    "alarm_1": {
+      "address": 32008,
+      "decodedByExporter": true
+    },
+    "alarm_2": {
+      "address": 32009,
+      "decodedByExporter": true
+    },
+    "alarm_3": {
+      "address": 32010,
+      "decodedByExporter": true
+    },
+    "alarm_4": {
+      "address": null,
+      "decodedByExporter": false,
+      "reason": "register address not confirmed in exporter telemetry map"
+    },
+    "alarm_5": {
+      "address": null,
+      "decodedByExporter": false,
+      "reason": "register address not confirmed in exporter telemetry map"
+    }
+  },
+  "severityMap": {
+    "重要": "major",
+    "次要": "minor",
+    "提示": "warning"
+  },
+  "alarmBits": [
+    {
+      "index": 1,
+      "alarmRegister": "alarm_1",
+      "bit": 0,
+      "code": 2001,
+      "sourceNameZh": "输入组串电压高",
+      "title": "High input string voltage",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 2,
+      "alarmRegister": "alarm_1",
+      "bit": 1,
+      "code": 2002,
+      "sourceNameZh": "直流电弧故障",
+      "title": "DC arc fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 3,
+      "alarmRegister": "alarm_1",
+      "bit": 2,
+      "code": 2011,
+      "sourceNameZh": "组串反接",
+      "title": "String reverse connection",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 4,
+      "alarmRegister": "alarm_1",
+      "bit": 3,
+      "code": 2012,
+      "sourceNameZh": "组串电流反灌",
+      "title": "String current backfeed",
+      "severity": "warning",
+      "huaweiSeverity": "提示",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 5,
+      "alarmRegister": "alarm_1",
+      "bit": 4,
+      "code": 2013,
+      "sourceNameZh": "组串功率异常",
+      "title": "Abnormal string power",
+      "severity": "warning",
+      "huaweiSeverity": "提示",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 6,
+      "alarmRegister": "alarm_1",
+      "bit": 5,
+      "code": 2021,
+      "sourceNameZh": "AFCI自检失败",
+      "title": "AFCI self-check failed",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 7,
+      "alarmRegister": "alarm_1",
+      "bit": 6,
+      "code": 2031,
+      "sourceNameZh": "电网相线对PE短路",
+      "title": "Grid phase short-circuited to PE",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 8,
+      "alarmRegister": "alarm_1",
+      "bit": 7,
+      "code": 2032,
+      "sourceNameZh": "电网掉电",
+      "title": "Grid power loss",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 9,
+      "alarmRegister": "alarm_1",
+      "bit": 8,
+      "code": 2033,
+      "sourceNameZh": "电网欠压",
+      "title": "Grid undervoltage",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 10,
+      "alarmRegister": "alarm_1",
+      "bit": 9,
+      "code": 2034,
+      "sourceNameZh": "电网过压",
+      "title": "Grid overvoltage",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 11,
+      "alarmRegister": "alarm_1",
+      "bit": 10,
+      "code": 2035,
+      "sourceNameZh": "电网电压不平衡",
+      "title": "Grid voltage imbalance",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 12,
+      "alarmRegister": "alarm_1",
+      "bit": 11,
+      "code": 2036,
+      "sourceNameZh": "电网过频",
+      "title": "Grid overfrequency",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 13,
+      "alarmRegister": "alarm_1",
+      "bit": 12,
+      "code": 2037,
+      "sourceNameZh": "电网欠频",
+      "title": "Grid underfrequency",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 14,
+      "alarmRegister": "alarm_1",
+      "bit": 13,
+      "code": 2038,
+      "sourceNameZh": "电网频率不稳定",
+      "title": "Unstable grid frequency",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 15,
+      "alarmRegister": "alarm_1",
+      "bit": 14,
+      "code": 2039,
+      "sourceNameZh": "输出过流",
+      "title": "Output overcurrent",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 16,
+      "alarmRegister": "alarm_1",
+      "bit": 15,
+      "code": 2040,
+      "sourceNameZh": "输出电流直流分量过大",
+      "title": "Excessive DC component in output current",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 17,
+      "alarmRegister": "alarm_2",
+      "bit": 0,
+      "code": 2051,
+      "sourceNameZh": "残余电流异常",
+      "title": "Abnormal residual current",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 21"
+    },
+    {
+      "index": 18,
+      "alarmRegister": "alarm_2",
+      "bit": 1,
+      "code": 2061,
+      "sourceNameZh": "系统接地异常",
+      "title": "Abnormal system grounding",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 19,
+      "alarmRegister": "alarm_2",
+      "bit": 2,
+      "code": 2062,
+      "sourceNameZh": "绝缘阻抗低",
+      "title": "Low insulation resistance",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 20,
+      "alarmRegister": "alarm_2",
+      "bit": 3,
+      "code": 2063,
+      "sourceNameZh": "温度过高",
+      "title": "High temperature",
+      "severity": "minor",
+      "huaweiSeverity": "次要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 21,
+      "alarmRegister": "alarm_2",
+      "bit": 4,
+      "code": 2064,
+      "sourceNameZh": "设备异常",
+      "title": "Device fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 22,
+      "alarmRegister": "alarm_2",
+      "bit": 5,
+      "code": 2065,
+      "sourceNameZh": "升级失败或版本不匹配",
+      "title": "Upgrade failed or version mismatch",
+      "severity": "minor",
+      "huaweiSeverity": "次要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 23,
+      "alarmRegister": "alarm_2",
+      "bit": 6,
+      "code": 2066,
+      "sourceNameZh": "License到期",
+      "title": "License expired",
+      "severity": "warning",
+      "huaweiSeverity": "提示",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 24,
+      "alarmRegister": "alarm_2",
+      "bit": 7,
+      "code": 61440,
+      "sourceNameZh": "监控单元故障",
+      "title": "Monitoring unit fault",
+      "severity": "minor",
+      "huaweiSeverity": "次要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 25,
+      "alarmRegister": "alarm_2",
+      "bit": 8,
+      "code": 2067,
+      "sourceNameZh": "功率采集器故障",
+      "title": "Power collector fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 26,
+      "alarmRegister": "alarm_2",
+      "bit": 9,
+      "code": 2068,
+      "sourceNameZh": "储能设备异常",
+      "title": "Energy storage device fault",
+      "severity": "minor",
+      "huaweiSeverity": "次要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 27,
+      "alarmRegister": "alarm_2",
+      "bit": 10,
+      "code": 2070,
+      "sourceNameZh": "主动孤岛",
+      "title": "Active islanding",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 28,
+      "alarmRegister": "alarm_2",
+      "bit": 11,
+      "code": 2071,
+      "sourceNameZh": "被动孤岛",
+      "title": "Passive islanding",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 29,
+      "alarmRegister": "alarm_2",
+      "bit": 12,
+      "code": 2072,
+      "sourceNameZh": "瞬时交流过压",
+      "title": "Transient AC overvoltage",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 30,
+      "alarmRegister": "alarm_2",
+      "bit": 13,
+      "code": 2075,
+      "sourceNameZh": "外部设备端口短路",
+      "title": "External device port short circuit",
+      "severity": "warning",
+      "huaweiSeverity": "提示",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 31,
+      "alarmRegister": "alarm_2",
+      "bit": 14,
+      "code": 2077,
+      "sourceNameZh": "离网输出过载",
+      "title": "Off-grid output overload",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 32,
+      "alarmRegister": "alarm_2",
+      "bit": 15,
+      "code": 2080,
+      "sourceNameZh": "电池板配置异常",
+      "title": "PV module configuration fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 33,
+      "alarmRegister": "alarm_3",
+      "bit": 0,
+      "code": 2081,
+      "sourceNameZh": "优化器故障",
+      "title": "Optimizer fault",
+      "severity": "warning",
+      "huaweiSeverity": "提示",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 34,
+      "alarmRegister": "alarm_3",
+      "bit": 1,
+      "code": 2085,
+      "sourceNameZh": "内置PID工作异常",
+      "title": "Built-in PID operation fault",
+      "severity": "minor",
+      "huaweiSeverity": "次要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 35,
+      "alarmRegister": "alarm_3",
+      "bit": 2,
+      "code": 2014,
+      "sourceNameZh": "输入组串对地电压高",
+      "title": "High input string voltage to ground",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 36,
+      "alarmRegister": "alarm_3",
+      "bit": 3,
+      "code": 2086,
+      "sourceNameZh": "外部风扇异常",
+      "title": "External fan fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 37,
+      "alarmRegister": "alarm_3",
+      "bit": 4,
+      "code": 2069,
+      "sourceNameZh": "储能反接",
+      "title": "Energy storage reverse connection",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 38,
+      "alarmRegister": "alarm_3",
+      "bit": 5,
+      "code": 2082,
+      "sourceNameZh": "并离网控制器异常",
+      "title": "On-grid/off-grid controller fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 39,
+      "alarmRegister": "alarm_3",
+      "bit": 6,
+      "code": 2015,
+      "sourceNameZh": "组串丢失",
+      "title": "String loss",
+      "severity": "warning",
+      "huaweiSeverity": "提示",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 40,
+      "alarmRegister": "alarm_3",
+      "bit": 7,
+      "code": 2087,
+      "sourceNameZh": "内部风扇异常",
+      "title": "Internal fan fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 41,
+      "alarmRegister": "alarm_3",
+      "bit": 8,
+      "code": 2088,
+      "sourceNameZh": "直流保护单元异常",
+      "title": "DC protection unit fault",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 42,
+      "alarmRegister": "alarm_4",
+      "bit": 10,
+      "code": 2095,
+      "sourceNameZh": "管理系统证书未生效",
+      "title": "Management system certificate not yet valid",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 43,
+      "alarmRegister": "alarm_4",
+      "bit": 11,
+      "code": 2096,
+      "sourceNameZh": "管理系统证书即将过期",
+      "title": "Management system certificate expiring soon",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 44,
+      "alarmRegister": "alarm_4",
+      "bit": 12,
+      "code": 2097,
+      "sourceNameZh": "管理系统证书已过期",
+      "title": "Management system certificate expired",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 45,
+      "alarmRegister": "alarm_5",
+      "bit": 3,
+      "code": 2067,
+      "sourceNameZh": "CT断线",
+      "title": "CT disconnection",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    },
+    {
+      "index": 46,
+      "alarmRegister": "alarm_5",
+      "bit": 4,
+      "code": 2067,
+      "sourceNameZh": "PT断线",
+      "title": "PT disconnection",
+      "severity": "major",
+      "huaweiSeverity": "重要",
+      "sourceReference": "SUN2000ME Modbus Interface Definition, section 6.1 Table 6-1 Alarm Information, document version 03 (2025-03-29), p. 22"
+    }
+  ]
+}

@@ -21,12 +21,12 @@ async def test_influxdb_connection():
     try:
         # Test connection
         print("1. Testing connection...")
-        connected = await influxdb_writer.connect()
-        if not connected:
-            print("❌ Failed to connect to InfluxDB")
+        initialized = await influxdb_writer.connect()
+        if not initialized:
+            print("❌ Failed to initialize InfluxDB client")
             return False
         
-        print("✅ Connected to InfluxDB successfully!")
+        print("✅ InfluxDB client initialized; delivery not yet verified!")
         
         # Test health check
         print("\n2. Checking InfluxDB health...")

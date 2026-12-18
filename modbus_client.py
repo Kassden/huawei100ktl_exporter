@@ -4,6 +4,9 @@ Separated to avoid circular import issues.
 """
 
 import struct
+import asyncio
+import functools
+import time
 from typing import Any, List
 from fastapi import HTTPException
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
@@ -109,6 +112,26 @@ def build_register_payload(spec, value):
 
     raise ValueError(f"Unsupported control register type: {data_type}")
 
+_BUS_LOCKS = {}
+
+
+def serialized_transaction(method):
+    @functools.wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        key = (id(asyncio.get_running_loop()), self.transport, self.serial_port if self.transport == "rtu" else (self.host, self.port))
+        lock = _BUS_LOCKS.setdefault(key, asyncio.Lock())
+        async with asyncio.timeout(max(1, self.timeout) * 2 + 1):
+            async with lock:
+                try:
+                    result = await method(self, *args, **kwargs)
+                    self.health_state = "responding"
+                    return result
+                except BaseException:
+                    self.health_state = "degraded"
+                    raise
+    return wrapped
+
+
 class HuaweiModbusClient:
     def __init__(
         self,
@@ -134,6 +157,10 @@ class HuaweiModbusClient:
         self.bytesize = bytesize
         self.stopbits = stopbits
         self.client = None
+        self.health_state = "disconnected"
+        self.connection_generation = 0
+        self._reconnect_after = 0
+        self._reconnect_failures = 0
 
     async def connect(self):
         if self.client is not None and self.client.connected:
@@ -144,6 +171,7 @@ class HuaweiModbusClient:
                 self.host,
                 port=self.port,
                 timeout=self.timeout,
+                retries=0,  # A lost write acknowledgement must not repeat a physical command.
             )
         elif self.transport == "rtu":
             if not self.serial_port:
@@ -155,20 +183,39 @@ class HuaweiModbusClient:
                 bytesize=self.bytesize,
                 stopbits=self.stopbits,
                 timeout=self.timeout,
+                retries=0,
             )
         else:
             raise ValueError(f"Unsupported Modbus transport: {self.transport}")
 
-        connected = await self.client.connect()
+        if time.monotonic() < self._reconnect_after:
+            raise ConnectionError("Modbus reconnect backoff")
+        self.health_state = "reconnecting"
+        try:
+            connected = await asyncio.wait_for(self.client.connect(), self.timeout)
+        except Exception:
+            self._reconnect_failures += 1
+            self._reconnect_after = time.monotonic() + min(60, 2 ** min(self._reconnect_failures, 6))
+            self.health_state = "disconnected"
+            raise
         if not connected or not self.client.connected:
+            self._reconnect_failures += 1
+            self._reconnect_after = time.monotonic() + min(60, 2 ** min(self._reconnect_failures, 6))
+            self.health_state = "disconnected"
             if self.transport == "tcp":
                 raise ConnectionError(f"Unable to connect to Modbus device at {self.host}:{self.port}")
             raise ConnectionError(f"Unable to connect to Modbus RTU device at {self.serial_port}")
+
+        self._reconnect_failures = 0
+        self.connection_generation += 1
+        self.health_state = "port_open_unverified"
 
     def is_connected(self):
         return self.client is not None and self.client.connected
 
     def close(self):
+        self.connection_generation += 1
+        self.health_state = "disconnected"
         if self.client:
             try:
                 self.client.close()
@@ -176,14 +223,18 @@ class HuaweiModbusClient:
                 pass  # Ignore close errors
             self.client = None
 
+    @serialized_transaction
     async def read_holding_registers(self, address, count):
         if self.client is None or not self.client.connected:
             await self.connect()
         resp = await self.client.read_holding_registers(address, count=count, device_id=self.unit_id)
         if resp.isError():
             raise HTTPException(status_code=502, detail=f"Modbus read error: {resp}")
+        if len(resp.registers) != count:
+            raise RuntimeError("Incomplete Modbus response")
         return resp.registers
 
+    @serialized_transaction
     async def write_registers(self, address, values):
         if self.client is None or not self.client.connected:
             await self.connect()

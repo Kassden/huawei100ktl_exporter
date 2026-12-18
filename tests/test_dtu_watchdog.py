@@ -3,12 +3,25 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from dtu_watchdog import DtuWatchdog, WatchdogConfig
 
 
 class DtuWatchdogTests(unittest.TestCase):
+    def setUp(self):
+        # Timer invocations share a Linux boot and monotonic clock. Make that
+        # dependency explicit when the tests run on macOS without /proc.
+        original = Path.read_text
+        def fixture_read(path, *args, **kwargs):
+            if str(path) == '/proc/sys/kernel/random/boot_id':
+                return 'fixture-linux-boot'
+            return original(path, *args, **kwargs)
+        replacement = patch.object(Path, 'read_text', fixture_read)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+
     def make_usb_sysfs(self):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
@@ -47,7 +60,7 @@ class DtuWatchdogTests(unittest.TestCase):
         watchdog = self.make_vbus_watchdog(root, runner)
         watchdog.state.update(network_failures=12, last_usb_reset=700, last_throttled="throttled=0x50000")
         self.assertTrue(watchdog.can_cycle_modem_vbus())
-        self.assertIn("cycled modem VBUS", watchdog.cycle_modem_vbus())
+        self.assertIn("cycled modem VBUS", watchdog.cycle_modem_vbus().detail)
         self.assertEqual([call[0] for call in calls], ["systemd-run", "systemd-run", "/usr/sbin/uhubctl"])
         self.assertIn("--on-active=45s", calls[0])
         self.assertIn("--on-active=110s", calls[1])
@@ -64,10 +77,10 @@ class DtuWatchdogTests(unittest.TestCase):
 
         watchdog = self.make_vbus_watchdog(root, runner)
         (root / "devices" / "1-1.2").mkdir()
-        self.assertIn("other USB devices", watchdog.cycle_modem_vbus())
+        self.assertIn("other USB devices", watchdog.cycle_modem_vbus().detail)
         self.assertEqual(calls, [])
         (root / "devices" / "1-1.2").rmdir()
-        self.assertIn("failed to arm", watchdog.cycle_modem_vbus())
+        self.assertIn("failed to arm", watchdog.cycle_modem_vbus().detail)
         self.assertFalse(any(call[0] == "/usr/sbin/uhubctl" for call in calls))
 
     def test_vbus_cycle_requires_sustained_failure_and_no_current_undervoltage(self):
@@ -337,7 +350,8 @@ class DtuWatchdogTests(unittest.TestCase):
             failed = command[0] == "ping" or (command[0] == "curl" and "https://influx.example" in command)
             return subprocess.CompletedProcess(command, 1 if failed else 0, stdout="")
 
-        for minute in range(6):
+        # Recovery settling pauses failure accumulation before USB escalation.
+        for minute in range(8):
             result = DtuWatchdog(
                 WatchdogConfig(
                     state_path=state_path,
@@ -438,7 +452,7 @@ class DtuWatchdogTests(unittest.TestCase):
         path = self.make_state_path()
 
         def runner(command, timeout):
-            return subprocess.CompletedProcess(command, 0, stdout="")
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"status": "healthy", "timestamp": "1970-01-01T00:20:34+00:00", "BackendState": "Running", "Self": {"Online": True}, "UDP": True}))
 
         watchdog = DtuWatchdog(
             WatchdogConfig(state_path=path, event_log_path=self.make_event_path()),

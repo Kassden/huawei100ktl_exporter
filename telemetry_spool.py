@@ -110,6 +110,8 @@ class TelemetrySpool:
         if self.conn.execute("PRAGMA synchronous").fetchone()[0] != 2:
             self.close()
             raise RuntimeError("Telemetry spool FULL synchronous mode unavailable")
+        self.rejected_points = (self.get_state("pressure") or {}).get("rejected", 0)
+        self.cleanup_identities()
         return self
 
     def close(self):
@@ -132,11 +134,24 @@ class TelemetrySpool:
             self.conn.execute("ROLLBACK")
             raise
 
-    def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any]):
-        with self.transaction():
-            for point in points:
-                self.enqueue(**point)
-            self.set_state("last_alarm_snapshot", alarm_snapshot)
+    def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any], alarm_observations=None):
+        # Maintenance must also progress when the cloud is healthy and the queue
+        # is empty, or an old identity ledger alone can lock out collection.
+        self.cleanup_identities()
+        self._checkpoint_pressure()
+        try:
+            with self.transaction():
+                for point in points:
+                    self.enqueue(**point)
+                self.set_state("last_alarm_snapshot", alarm_snapshot)
+                from data_collector import ALARM_TRANSITION_FIELDS
+                known = sorted(k for k in ALARM_TRANSITION_FIELDS if alarm_snapshot.get(k) is not None)
+                self.set_state("alarm_baseline", {"state": "uninitialized" if not known else "initialized" if len(known) == len(ALARM_TRANSITION_FIELDS) else "partial", "fields_known": known})
+                if alarm_observations is not None:
+                    self.set_state("last_alarm_observations", alarm_observations)
+        except Exception:
+            self.set_state("pressure", {"rejected": self.rejected_points})
+            raise
 
     def enqueue(
         self,
@@ -269,10 +284,10 @@ class TelemetrySpool:
             [(retry_at, error[:500], record.id) for record in records],
         )
 
-    def mark_pending_error(self, records: Iterable[SpoolRecord], error: str):
+    def mark_pending_error(self, records: Iterable[SpoolRecord], error: str, retry_after=5):
         self._require_conn()
         now = datetime.now(timezone.utc)
-        retry_at = now.timestamp() + 5
+        retry_at = now.timestamp() + min(3600, max(5, retry_after))
         retry_text = datetime.fromtimestamp(retry_at, tz=timezone.utc).isoformat()
         self.conn.executemany(
             """
@@ -285,10 +300,11 @@ class TelemetrySpool:
 
     def mark_drained(self, records: Iterable[SpoolRecord]):
         self._require_conn()
-        self.conn.executemany(
-            "DELETE FROM telemetry_spool WHERE id = ? AND status = 'acknowledged'",
-            [(record.id,) for record in records],
-        )
+        with self.transaction():
+            for record in records:
+                self.conn.execute("DELETE FROM telemetry_spool WHERE id = ? AND status = 'acknowledged'", (record.id,))
+                self.conn.execute("DELETE FROM collector_state WHERE key = ?", ("alarm_receipt:" + record.payload_hash,))
+        self.cleanup_identities()
         wal_path = Path(f"{self.path}-wal")
         if wal_path.exists() and wal_path.stat().st_size > 64 * 1024 * 1024:
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -329,15 +345,31 @@ class TelemetrySpool:
         oldest = self.conn.execute(
             "SELECT source_ts FROM telemetry_spool WHERE status = 'pending' ORDER BY source_ts ASC LIMIT 1"
         ).fetchone()
+        oldest_by_status = {row["status"]: row["oldest"] for row in self.conn.execute("SELECT status, min(source_ts) AS oldest FROM telemetry_spool GROUP BY status")}
         return {
+            "spool_acknowledged_oldest_at": oldest_by_status.get("acknowledged"),
+            "spool_quarantined_oldest_at": oldest_by_status.get("quarantined"),
             "spool_pending": counts.get("pending", 0),
             "spool_acknowledged": counts.get("acknowledged", 0),
             "spool_quarantined": counts.get("quarantined", 0),
             "spool_oldest_at": oldest["source_ts"] if oldest else None,
+            "spool_capacity_bytes": self._capacity_bytes(),
+            "storage_state": "rejecting" if self._capacity_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes else ("high_water" if self._capacity_bytes() > self.max_bytes * .8 else "writable"),
             "spool_bytes": self._db_bytes(),
             "disk_free_bytes": shutil.disk_usage(self.path.parent).free,
             "spool_rejected_points": self.rejected_points,
         }
+
+    def cleanup_identities(self, now=None, limit=500):
+        """Only completed identities older than 90 local days; pages stay reusable."""
+        from datetime import timedelta
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=90)).isoformat()
+        with self.transaction():
+            cursor = self.conn.execute("""DELETE FROM point_identity WHERE identity_hash IN (
+                SELECT identity_hash FROM point_identity p WHERE first_seen_at < ?
+                AND NOT EXISTS (SELECT 1 FROM telemetry_spool s WHERE s.payload_hash=p.payload_hash)
+                LIMIT ?)""", (cutoff, min(max(1, limit), 1000)))
+        return cursor.rowcount
 
     def backup(self, destination: str):
         self._require_conn()
@@ -365,10 +397,26 @@ class TelemetrySpool:
         if self.conn is None:
             raise RuntimeError("Telemetry spool is not open")
 
+    def _checkpoint_pressure(self):
+        # Checkpoint before BEGIN: never checkpoint an active collection or
+        # discard WAL still pinned by a reader. A busy checkpoint stays counted.
+        if not self.conn.in_transaction and self._capacity_bytes() >= self.max_bytes * .8:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def _check_capacity(self):
-        if self._db_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes:
+        self._checkpoint_pressure()
+        if self._capacity_bytes() >= self.max_bytes or shutil.disk_usage(self.path.parent).free <= self.min_free_bytes:
             self.rejected_points += 1
+            if not self.conn.in_transaction:
+                self.set_state("pressure", {"rejected": self.rejected_points})
             raise RuntimeError("Telemetry spool capacity guard rejected new point")
+
+    def _capacity_bytes(self) -> int:
+        """Live allocation plus journal files; committed free pages are reusable."""
+        self._require_conn()
+        free_pages = self.conn.execute("PRAGMA freelist_count").fetchone()[0]
+        page_size = self.conn.execute("PRAGMA page_size").fetchone()[0]
+        return max(0, self._db_bytes() - free_pages * page_size)
 
     def _db_bytes(self) -> int:
         total = 0
