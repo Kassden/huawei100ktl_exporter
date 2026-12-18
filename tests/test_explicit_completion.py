@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from datetime import datetime, timezone
 
 from config import config
-from dtu_watchdog import DtuWatchdog, WatchdogConfig
+from dtu_watchdog import DtuWatchdog, WatchdogConfig, RecoveryActionOutcome
 from data_collector import DataCollector, ALARM_TRANSITION_FIELDS
 from influxdb_writer import InfluxDBWriter
 from modbus_client import HuaweiModbusClient
@@ -16,6 +16,22 @@ from telemetry_spool import TelemetrySpool
 
 
 class ExplicitCompletionTests(unittest.TestCase):
+    def test_action_outcome_never_depends_on_human_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dog = self.dog(directory)
+            dog.reconnect_modem = Mock(return_value=RecoveryActionOutcome(
+                'command_succeeded', 'activation_succeeded', 'failed is merely a word in this display text'))
+            dog.perform_action('reconnect_modem')
+            state = self.dog(directory).state['recovery']
+            self.assertEqual(state['result'], 'command_succeeded')
+            self.assertEqual(state['reason'], 'activation_succeeded')
+        with tempfile.TemporaryDirectory() as directory:
+            dog = self.dog(directory)
+            dog.reconnect_modem = Mock(return_value='reconnected')
+            dog.perform_action('reconnect_modem')
+            self.assertEqual(dog.state['recovery']['result'], 'unknown')
+            self.assertEqual(self.dog(directory).evaluate()['actions'], [])
+
     def dog(self, directory, now=lambda: 10000):
         return DtuWatchdog(WatchdogConfig(state_path=directory+'/state', event_log_path=directory+'/events', mode='auto', networkmanager_connection='modem'),
                            runner=lambda c, t: subprocess.CompletedProcess(c, 1, stdout=''), now=now)

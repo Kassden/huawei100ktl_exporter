@@ -17,6 +17,13 @@ from typing import Callable, Dict, List, Optional
 CommandRunner = Callable[[List[str], int], subprocess.CompletedProcess]
 
 
+@dataclass(frozen=True)
+class RecoveryActionOutcome:
+    result: str
+    reason: str
+    detail: str
+
+
 @dataclass
 class WatchdogConfig:
     state_path: str = "/var/lib/huawei-exporter/dtu-watchdog-state.json"
@@ -291,7 +298,7 @@ class DtuWatchdog:
         self.state["modem_reconnects"] = recent
         return len(recent) < self.config.max_reconnects_per_hour
 
-    def reconnect_modem(self) -> str:
+    def reconnect_modem(self) -> RecoveryActionOutcome:
         connection = self.config.networkmanager_connection
         assert connection is not None
         now = self.now()
@@ -301,10 +308,10 @@ class DtuWatchdog:
         down = self.run_command(["nmcli", "connection", "down", connection], 20)
         up = self.run_command(["nmcli", "connection", "up", connection], 30)
         if up.returncode != 0:
-            return f"failed to reconnect NetworkManager connection {connection}: {self.compact_output(up.stderr) or up.returncode}"
+            return RecoveryActionOutcome("failed", "networkmanager_activation_failed", f"failed to reconnect NetworkManager connection {connection}: {self.compact_output(up.stderr) or up.returncode}")
         if down.returncode != 0:
-            return f"activated NetworkManager connection {connection} after down failed: {self.compact_output(down.stderr) or down.returncode}"
-        return f"reconnected NetworkManager connection {connection}"
+            return RecoveryActionOutcome("command_succeeded", "activation_succeeded_after_deactivation_failure", f"activated NetworkManager connection {connection} after down failed: {self.compact_output(down.stderr) or down.returncode}")
+        return RecoveryActionOutcome("command_succeeded", "networkmanager_activation_succeeded", f"reconnected NetworkManager connection {connection}")
 
     def can_reset_modem_usb(self) -> bool:
         if not self.config.cloud_probe_url:
@@ -321,7 +328,7 @@ class DtuWatchdog:
         self.state["usb_resets"] = recent
         return len(recent) < self.config.max_usb_resets_per_day
 
-    def reset_modem_usb(self) -> str:
+    def reset_modem_usb(self) -> RecoveryActionOutcome:
         device = Path(self.config.usb_sysfs_root) / str(self.config.usb_device)
         network_device = Path(self.config.net_sysfs_root) / self.config.modem_interface / "device"
         try:
@@ -336,7 +343,7 @@ class DtuWatchdog:
             bus = int((device / "busnum").read_text().strip())
             number = int((device / "devnum").read_text().strip())
         except (OSError, ValueError) as exc:
-            return f"skipped USB modem reset: {exc}"
+            return RecoveryActionOutcome("skipped", "usb_topology_or_identity_unverified", f"skipped USB modem reset: {exc}")
 
         now = self.now()
         self.record_action("last_usb_reset")
@@ -344,8 +351,8 @@ class DtuWatchdog:
         self.save_state()
         result = self.run_command(["usbreset", f"{bus:03d}/{number:03d}"], 30)
         if result.returncode != 0:
-            return f"failed USB modem reset {self.config.usb_device}: {self.compact_output(result.stderr) or result.returncode}"
-        return f"reset USB modem {self.config.usb_device} ({bus:03d}/{number:03d})"
+            return RecoveryActionOutcome("failed", "usb_reset_failed", f"failed USB modem reset {self.config.usb_device}: {self.compact_output(result.stderr) or result.returncode}")
+        return RecoveryActionOutcome("command_succeeded", "usb_reset_command_succeeded", f"reset USB modem {self.config.usb_device} ({bus:03d}/{number:03d})")
 
     def can_cycle_modem_vbus(self) -> bool:
         if not self.config.cloud_probe_url or self.state["network_failures"] < self.config.vbus_cycle_threshold:
@@ -369,7 +376,7 @@ class DtuWatchdog:
         self.state["vbus_cycles"] = recent
         return len(recent) < self.config.max_vbus_cycles_per_day
 
-    def cycle_modem_vbus(self) -> str:
+    def cycle_modem_vbus(self) -> RecoveryActionOutcome:
         root = Path(self.config.usb_sysfs_root)
         hub_name = self.config.vbus_hub
         modem_name = self.config.usb_device
@@ -393,7 +400,7 @@ class DtuWatchdog:
             if other_devices:
                 raise ValueError(f"other USB devices share power switch: {','.join(other_devices)}")
         except (OSError, ValueError) as exc:
-            return f"skipped modem VBUS cycle: {exc}"
+            return RecoveryActionOutcome("skipped", "vbus_topology_or_identity_unverified", f"skipped modem VBUS cycle: {exc}")
 
         unit_base = f"dtu-modem-vbus-on-{int(self.now())}"
         on_command = ["/usr/sbin/uhubctl", "-l", hub_name, "-a", "on"]
@@ -401,23 +408,23 @@ class DtuWatchdog:
             result = self.run_command(["systemd-run", f"--unit={unit_base}-{suffix}",
                                        f"--on-active={delay}", *on_command], 10)
             if result.returncode != 0:
-                return f"skipped modem VBUS cycle: failed to arm power-on timer {suffix}"
+                return RecoveryActionOutcome("skipped", "vbus_power_on_timer_not_armed", f"skipped modem VBUS cycle: failed to arm power-on timer {suffix}")
         now = self.now()
         self.record_action("last_vbus_cycle")
         self.state.setdefault("vbus_cycles", []).append(now)
         self.save_state()
         result = self.run_command(["/usr/sbin/uhubctl", "-l", hub_name, "-a", "off"], 20)
         if result.returncode != 0:
-            return f"failed modem VBUS off; power-on timers armed: {self.compact_output(result.stderr) or result.returncode}"
-        return f"cycled modem VBUS on hub {hub_name}; power-on timers armed"
+            return RecoveryActionOutcome("failed", "vbus_off_failed_power_on_armed", f"failed modem VBUS off; power-on timers armed: {self.compact_output(result.stderr) or result.returncode}")
+        return RecoveryActionOutcome("command_succeeded", "vbus_off_succeeded_power_on_armed", f"cycled modem VBUS on hub {hub_name}; power-on timers armed")
 
-    def restart_tailscale(self) -> str:
+    def restart_tailscale(self) -> RecoveryActionOutcome:
         self.record_action("last_tailscale_restart")
         self.save_state()
         result = self.run_command(["systemctl", "restart", "tailscaled"], 20)
         if result.returncode != 0:
-            return f"failed to restart tailscaled: {self.compact_output(result.stderr) or result.returncode}"
-        return "restarted tailscaled"
+            return RecoveryActionOutcome("failed", "tailscaled_restart_failed", f"failed to restart tailscaled: {self.compact_output(result.stderr) or result.returncode}")
+        return RecoveryActionOutcome("command_succeeded", "tailscaled_restart_command_succeeded", "restarted tailscaled")
 
     def recovery_reasons(self):
         reasons = []
@@ -472,16 +479,20 @@ class DtuWatchdog:
                                   "result": "unknown", "reasons": []}
         self.save_state()
         self._action_commands = []
-        message = getattr(self, name)()
-        outcome = "skipped" if message.startswith("skipped") else "failed" if message.startswith("failed") else "command_succeeded"
+        action = getattr(self, name)()
+        if not isinstance(action, RecoveryActionOutcome) or action.result not in ("skipped", "failed", "command_succeeded", "unknown"):
+            action = RecoveryActionOutcome("unknown", "invalid_action_result", "Recovery action returned invalid evidence")
+        outcome = action.result
         if any(item["returncode"] == 125 for item in self._action_commands):
             outcome = "unknown"
             self.state["recovery_blocked"] = "uncertain_command_requires_manual_review"
+        if outcome == "unknown":
+            self.state.setdefault("recovery_blocked", "uncertain_action_requires_manual_review")
         self.state["recovery"]["commands"] = self._action_commands
         self.state["recovery"].update(phase="settling" if outcome != "skipped" else "cooldown",
-                                      result=outcome, detail=message)
+                                      result=outcome, reason=action.reason, detail=action.detail)
         self.save_state()
-        return message
+        return action.detail
 
     def record_action(self, key):
         self.state[key] = self.now()

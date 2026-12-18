@@ -47,7 +47,7 @@ class DtuWatchdogTests(unittest.TestCase):
         watchdog = self.make_vbus_watchdog(root, runner)
         watchdog.state.update(network_failures=12, last_usb_reset=700, last_throttled="throttled=0x50000")
         self.assertTrue(watchdog.can_cycle_modem_vbus())
-        self.assertIn("cycled modem VBUS", watchdog.cycle_modem_vbus())
+        self.assertIn("cycled modem VBUS", watchdog.cycle_modem_vbus().detail)
         self.assertEqual([call[0] for call in calls], ["systemd-run", "systemd-run", "/usr/sbin/uhubctl"])
         self.assertIn("--on-active=45s", calls[0])
         self.assertIn("--on-active=110s", calls[1])
@@ -64,10 +64,10 @@ class DtuWatchdogTests(unittest.TestCase):
 
         watchdog = self.make_vbus_watchdog(root, runner)
         (root / "devices" / "1-1.2").mkdir()
-        self.assertIn("other USB devices", watchdog.cycle_modem_vbus())
+        self.assertIn("other USB devices", watchdog.cycle_modem_vbus().detail)
         self.assertEqual(calls, [])
         (root / "devices" / "1-1.2").rmdir()
-        self.assertIn("failed to arm", watchdog.cycle_modem_vbus())
+        self.assertIn("failed to arm", watchdog.cycle_modem_vbus().detail)
         self.assertFalse(any(call[0] == "/usr/sbin/uhubctl" for call in calls))
 
     def test_vbus_cycle_requires_sustained_failure_and_no_current_undervoltage(self):
