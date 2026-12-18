@@ -23,6 +23,9 @@ class ReviewRegressions(unittest.TestCase):
             collector.device_info['model'] = 'SUN2000'
             self.assertEqual(collector.health_dimensions()['identity'], 'resolved')
         with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': 'observed'}):
+            self.assertEqual(collector.health_dimensions()['identity'], 'unverified')
+            collector.identity_serial_observed = 'observed'
+            collector.identity_link_id = collector.current_identity_link()
             self.assertEqual(collector.health_dimensions()['identity'], 'validated')
         with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': 'different'}):
             self.assertEqual(collector.health_dimensions()['identity'], 'mismatch')

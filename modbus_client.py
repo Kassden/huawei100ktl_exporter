@@ -158,6 +158,7 @@ class HuaweiModbusClient:
         self.stopbits = stopbits
         self.client = None
         self.health_state = "disconnected"
+        self.connection_generation = 0
         self._reconnect_after = 0
         self._reconnect_failures = 0
 
@@ -206,12 +207,14 @@ class HuaweiModbusClient:
             raise ConnectionError(f"Unable to connect to Modbus RTU device at {self.serial_port}")
 
         self._reconnect_failures = 0
+        self.connection_generation += 1
         self.health_state = "port_open_unverified"
 
     def is_connected(self):
         return self.client is not None and self.client.connected
 
     def close(self):
+        self.connection_generation += 1
         self.health_state = "disconnected"
         if self.client:
             try:

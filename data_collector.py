@@ -136,6 +136,9 @@ class DataCollector:
             stopbits=config.modbus.stopbits,
         )
         self.device_info: Optional[Dict[str, Any]] = None
+        self.identity_serial_observed: Optional[str] = None
+        self.identity_observed_at: Optional[str] = None
+        self.identity_link_id = None
         self.field_observations = {}
         self.last_health_at = 0
         self.last_health_signature = None
@@ -328,6 +331,9 @@ class DataCollector:
     async def _collect_device_info(self):
         """Collect static device information"""
         try:
+            self.identity_serial_observed = None
+            self.identity_observed_at = None
+            self.identity_link_id = None
             deadline = time.monotonic() + self.IDENTITY_BUDGET_SECONDS
             device_info = {}
             keys = ("serial_number", "model", *(k for k in DEVICE_MAP if k not in ("serial_number", "model")))
@@ -344,6 +350,10 @@ class DataCollector:
                         value = round(value * spec["scale"], 6)
                         
                     device_info[key] = value
+                    if key == "serial_number" and isinstance(value, str) and value:
+                        self.identity_serial_observed = value
+                        self.identity_observed_at = datetime.now(timezone.utc).isoformat()
+                        self.identity_link_id = self.current_identity_link()
                 except TimeoutError:
                     if time.monotonic() >= deadline:
                         break
@@ -352,9 +362,13 @@ class DataCollector:
                     logger.warning(f"Failed to read device info {key}: {e}")
                     device_info[key] = None
                     
-            self.device_info = {**(self.device_info or {}), **{k: v for k, v in device_info.items() if v is not None and v != ""}}
+            current_serial = device_info.get("serial_number")
+            cached = self.device_info or {}
+            if current_serial and cached.get("serial_number") and current_serial != cached["serial_number"]:
+                cached = {}  # Do not mix a replacement device with prior metadata.
+            self.device_info = {**cached, **{k: v for k, v in device_info.items() if v is not None and v != ""}}
             expected = os.getenv("EXPECTED_DEVICE_SERIAL")
-            if expected and self.device_info.get("serial_number") != expected:
+            if expected and (self.identity_serial_observed != expected or self.identity_link_id != self.current_identity_link()):
                 raise RuntimeError("Expected device serial does not match observed identity")
             if self.telemetry_spool:
                 self.telemetry_spool.set_state("device_identity", self.device_info)
@@ -445,6 +459,8 @@ class DataCollector:
         try:
             telemetry = await self._collect_telemetry_data()
             collected_at = datetime.now(timezone.utc)
+            if os.getenv("EXPECTED_DEVICE_SERIAL") and self.identity_link_id != self.current_identity_link():
+                await self._collect_device_info()
             if self.is_running and any((self.device_info or {}).get(k) is None for k in DEVICE_MAP) and time.monotonic() - self.identity_refresh_at > 3600:
                 self.identity_refresh_at = time.monotonic()
                 try:
@@ -872,12 +888,18 @@ class DataCollector:
             return 'clock_invalid'
         return 'synchronized' if marker is not None else 'unknown'
 
+    def current_identity_link(self):
+        return (id(self.modbus_client), getattr(self.modbus_client, "connection_generation", None))
+
     def health_dimensions(self):
         critical = self.CRITICAL_TELEMETRY_FIELDS
         missing = [k for k in critical if not self.field_observations.get(k, {}).get("present")]
         identity = self.device_info or {}
         expected_serial = os.getenv('EXPECTED_DEVICE_SERIAL')
-        identity_state = ('unresolved' if not identity else 'partial' if not all(identity.get(k) for k in ('model', 'serial_number'))
+        current_identity = self.identity_serial_observed is not None and self.identity_link_id == self.current_identity_link()
+        validation = ('not_required' if not expected_serial else 'unverified' if not current_identity
+                      else 'confirmed' if self.identity_serial_observed == expected_serial else 'mismatch')
+        identity_state = ('unverified' if validation == 'unverified' else 'unresolved' if not identity else 'partial' if not all(identity.get(k) for k in ('model', 'serial_number'))
                           else 'mismatch' if expected_serial and identity['serial_number'] != expected_serial
                           else 'validated' if expected_serial else 'resolved')
         quality = ("no_data" if not self.field_observations else
@@ -889,6 +911,9 @@ class DataCollector:
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
             "clock": self.clock_state(), "missingCriticalFields": missing,
             "identity": identity_state,
+            "identityValidation": validation,
+            "identityProvenance": "current_connection" if current_identity else "cached" if identity else "unresolved",
+            "identityObservedAt": self.identity_observed_at if current_identity else None,
             "sourceTime": self.last_successful_collection_at.isoformat() if self.last_successful_collection_at else None}
 
     def _queue_health(self, timestamp):
@@ -899,6 +924,7 @@ class DataCollector:
         if signature == self.last_health_signature and time.monotonic() - self.last_health_at < 300:
             return
         fields = {"schema_version": 1, "collection_quality": dimensions["collectionQuality"], "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"]), "last_collection_at": dimensions["sourceTime"] or "no_data"}
+        fields.update(identity_validation=dimensions["identityValidation"], identity_provenance=dimensions["identityProvenance"], identity_observed_at=dimensions["identityObservedAt"])
         fields.update(self.telemetry_spool.stats())
         fields = {k: v for k, v in fields.items() if v is not None}
         tags = {"site_id": config.exporter.site_id, "device_id": config.exporter.device_id}
@@ -934,6 +960,8 @@ class DataCollector:
             blockers.append("missing_critical_fields:" + ",".join(dimensions["missingCriticalFields"]))
         if dimensions["clock"] != "synchronized":
             blockers.append("clock:" + dimensions["clock"])
+        if dimensions["identityValidation"] not in ("not_required", "confirmed"):
+            blockers.append("identity:" + dimensions["identityValidation"])
         if config.spool.enabled and self.telemetry_spool is None:
             blockers.append("storage:unavailable")
         if self.telemetry_spool:
