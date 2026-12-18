@@ -5,7 +5,7 @@ recovery is established by the local tests. Physical fault cause remains unknown
 Sampling, string fields/tags, SQLite WAL/FULL, cloud readback before deletion and
 alarm inbox receipts are preserved.
 
-## Watchdog persisted contract (schema 2)
+## Watchdog persisted contract (schema 3)
 
 `recovery` persists phase, action, result, reasons, command outcomes and detail.
 Phases: monitoring, migrated, observe, auth_required, action_in_progress, settling,
@@ -30,6 +30,19 @@ silently replenish budgets. Exact rejected file bytes are retained as base64 in
 `rejected_state_bytes_base64` when a block record replaces invalid state. Legacy state retains its counters/history and records
 legacy_unknown outcome. Invalid enums, timestamps, clocks and counters are blocked.
 
+Both constructor snapshot reads and evaluation use the same exclusive lock;
+snapshot and signature cannot straddle another evaluator's save. Budget history
+uses the persisted `budget_clock` elapsed-time axis, not UTC: its anchor's wall
+value plus monotonic elapsed duration in the same clock domain. Appends and
+hourly/daily expiry use that axis. Uncomparable clock domains conservatively
+reanchor all retained entries for full windows. Missing boot identity uses a
+process domain, never an assumption that two unknown boots share a clock.
+Schema 1/2 budgets migrate conservatively; schema-2 readers reject schema 3 rather
+than interpreting elapsed-time budget coordinates as UTC. Pause the timer before
+any rollback and retain this state; do not downgrade to a reader that ignores the
+schema. The current recovery has no action when none is being performed/settled;
+`last_action` holds explicitly historical start/completion times and outcome.
+
 Same-boot settling uses monotonic elapsed time. Wall clock discontinuities block
 automatic actions rather than expire budgets incorrectly. At boot change or legacy
 migration, recorded action clocks and budget entries without comparable clocks
@@ -44,7 +57,7 @@ approved operational procedure before changing its state. Preserve a byte-for-by
 copy of the original state, event log and available command/system journal evidence.
 Do not delete or empty the state to clear a block. Determine whether the recorded
 action actually ran and whether power-on timers remain armed; absence of evidence
-means unknown. Reconcile a schema-2 state retaining all known counters, history and
+means unknown. Reconcile a schema-3 state retaining all known counters, history and
 last-action clocks, with a documented manual-review reason and an allowed result.
 For uncertain/missing budget evidence, reserve the full configured hourly/daily
 budgets and restart the cooldowns conservatively. Clear `recovery_blocked` only
