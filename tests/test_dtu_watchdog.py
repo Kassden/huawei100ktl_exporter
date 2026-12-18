@@ -3,12 +3,25 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from dtu_watchdog import DtuWatchdog, WatchdogConfig
 
 
 class DtuWatchdogTests(unittest.TestCase):
+    def setUp(self):
+        # Timer invocations share a Linux boot and monotonic clock. Make that
+        # dependency explicit when the tests run on macOS without /proc.
+        original = Path.read_text
+        def fixture_read(path, *args, **kwargs):
+            if str(path) == '/proc/sys/kernel/random/boot_id':
+                return 'fixture-linux-boot'
+            return original(path, *args, **kwargs)
+        replacement = patch.object(Path, 'read_text', fixture_read)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+
     def make_usb_sysfs(self):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)

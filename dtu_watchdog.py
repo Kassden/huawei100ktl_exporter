@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -61,13 +62,18 @@ class DtuWatchdog:
         self.config = config
         self.runner = runner or self.default_runner
         self.now = now
-        self.state = self.load_state()
-        self._state_signature = self.state_signature()
+        lock_path = Path(self.config.state_path + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.state = self.load_state()
+            self._state_signature = self.state_signature()
         self.monotonic = time.monotonic if now is time.time else now
         try:
             self.boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         except OSError:
             self.boot_id = None
+        self._clock_domain = self.boot_id or "process:" + uuid.uuid4().hex
 
     def evaluate(self) -> Dict[str, object]:
         path = Path(self.config.state_path + ".lock")
@@ -82,14 +88,18 @@ class DtuWatchdog:
     def _evaluate(self) -> Dict[str, object]:
         # A new boot has no comparable monotonic clock. Conservatively retain
         # every recorded budget entry for a full window rather than trust RTC.
-        if self.state.get("budget_boot_id") != self.boot_id or not self.state.get("budget_clock_initialized"):
+        budget_clock = self.state.get("budget_clock", {})
+        if budget_clock.get("domain") != self._clock_domain:
             for history in ("modem_reconnects", "usb_resets", "vbus_cycles"):
                 self.state[history] = [self.now() for _ in self.state.get(history, [])]
             for key in ("last_modem_reconnect", "last_usb_reset", "last_vbus_cycle", "last_tailscale_restart"):
-                if self.state.get(key) and self.state.get("action_clocks", {}).get(key, {}).get("boot_id") != self.boot_id:
+                clock = self.state.get("action_clocks", {}).get(key, {})
+                comparable = clock.get("domain") == self._clock_domain or bool(self.boot_id and clock.get("boot_id") == self.boot_id)
+                if self.state.get(key) and not comparable:
                     self.record_action(key)
             self.state["budget_boot_id"] = self.boot_id
             self.state["budget_clock_initialized"] = True
+            self.state["budget_clock"] = {"wall": self.now(), "monotonic": self.monotonic(), "domain": self._clock_domain}
         anchor = self.state.get("evaluation_clock")
         if isinstance(anchor, dict):
             if self.boot_id and anchor.get("boot_id") == self.boot_id:
@@ -98,7 +108,10 @@ class DtuWatchdog:
                     self.state["recovery_blocked"] = "wall_clock_discontinuity_requires_review"
             elif self.now() < anchor["wall"]:
                 self.state["recovery_blocked"] = "wall_clock_regression_requires_review"
-        self.state["evaluation_clock"] = {"wall": self.now(), "monotonic": self.monotonic(), "boot_id": self.boot_id}
+        # Retain a same-domain anchor so gradual drift cannot evade detection
+        # by remaining just below the per-tick tolerance.
+        if not anchor or anchor.get("domain") != self._clock_domain:
+            self.state["evaluation_clock"] = {"wall": self.now(), "monotonic": self.monotonic(), "boot_id": self.boot_id, "domain": self._clock_domain}
         gateway = self.check_command(["ping", "-c", "1", "-W", "5", self.config.gateway_ip])
         internet_result = self.run_command(["ping", "-c", "1", "-W", "5", "1.1.1.1"], 10)
         internet_ping = internet_result.returncode == 0
@@ -231,8 +244,14 @@ class DtuWatchdog:
             result["phase"] = "observe" if self.config.mode != "auto" else ("monitoring" if general and not tailscale_degraded else "cooldown")
         if result["phase"] == "cooldown" and any(r.endswith("budget_exhausted") for r in result["budget_reason"]):
             result["phase"] = "budget_exhausted"
+        if not actions and result["phase"] != "settling":
+            if self.state["recovery"].get("action") is not None:
+                self.state.setdefault("last_action", {**self.state["recovery"], "historical": True, "started_at": None, "completed_at": None})
+            self.state["recovery"] = {"phase": result["phase"], "action": None, "result": "not_attempted", "reasons": result["budget_reason"]}
         self.state["recovery"]["phase"] = result["phase"]
         self.state["recovery"]["reasons"] = result["budget_reason"]
+        result["recovery"] = dict(self.state["recovery"])
+        result["last_action"] = self.state.get("last_action")
         evidence = {
             "route_to_internet": route_to_internet,
             "nmcli_devices": nmcli_devices,
@@ -293,7 +312,7 @@ class DtuWatchdog:
             return False
         if not self.cooldown_elapsed("last_usb_reset", 300):
             return False
-        cutoff = self.now() - 3600
+        cutoff = self.budget_time() - 3600
         recent = [ts for ts in self.state.get("modem_reconnects", []) if ts >= cutoff]
         self.state["modem_reconnects"] = recent
         return len(recent) < self.config.max_reconnects_per_hour
@@ -303,7 +322,7 @@ class DtuWatchdog:
         assert connection is not None
         now = self.now()
         self.record_action("last_modem_reconnect")
-        self.state.setdefault("modem_reconnects", []).append(now)
+        self.state.setdefault("modem_reconnects", []).append(self.budget_time())
         self.save_state()  # consume budget before an uncertain side effect
         down = self.run_command(["nmcli", "connection", "down", connection], 20)
         up = self.run_command(["nmcli", "connection", "up", connection], 30)
@@ -319,11 +338,11 @@ class DtuWatchdog:
         if self.state["network_failures"] < self.config.usb_reset_threshold:
             return False
         last_reconnect = self.state.get("last_modem_reconnect")
-        if not last_reconnect or self.now() - float(last_reconnect) < 180:
+        if not last_reconnect or not self.cooldown_elapsed("last_modem_reconnect", 180):
             return False
         if not self.cooldown_elapsed("last_usb_reset", self.config.usb_reset_cooldown_seconds):
             return False
-        cutoff = self.now() - 86400
+        cutoff = self.budget_time() - 86400
         recent = [ts for ts in self.state.get("usb_resets", []) if ts >= cutoff]
         self.state["usb_resets"] = recent
         return len(recent) < self.config.max_usb_resets_per_day
@@ -347,7 +366,7 @@ class DtuWatchdog:
 
         now = self.now()
         self.record_action("last_usb_reset")
-        self.state.setdefault("usb_resets", []).append(now)
+        self.state.setdefault("usb_resets", []).append(self.budget_time())
         self.save_state()
         result = self.run_command(["usbreset", f"{bus:03d}/{number:03d}"], 30)
         if result.returncode != 0:
@@ -358,7 +377,7 @@ class DtuWatchdog:
         if not self.config.cloud_probe_url or self.state["network_failures"] < self.config.vbus_cycle_threshold:
             return False
         last_reset = self.state.get("last_usb_reset")
-        if not last_reset or self.now() - float(last_reset) < 180:
+        if not last_reset or not self.cooldown_elapsed("last_usb_reset", 180):
             return False
         last_general_healthy = self.state.get("last_healthy", {}).get("general")
         if last_general_healthy and float(last_reset) < float(last_general_healthy):
@@ -371,7 +390,7 @@ class DtuWatchdog:
                 return False  # Current undervoltage: avoid modem inrush.
         except (IndexError, ValueError):
             pass
-        cutoff = self.now() - 86400
+        cutoff = self.budget_time() - 86400
         recent = [ts for ts in self.state.get("vbus_cycles", []) if ts >= cutoff]
         self.state["vbus_cycles"] = recent
         return len(recent) < self.config.max_vbus_cycles_per_day
@@ -411,7 +430,7 @@ class DtuWatchdog:
                 return RecoveryActionOutcome("skipped", "vbus_power_on_timer_not_armed", f"skipped modem VBUS cycle: failed to arm power-on timer {suffix}")
         now = self.now()
         self.record_action("last_vbus_cycle")
-        self.state.setdefault("vbus_cycles", []).append(now)
+        self.state.setdefault("vbus_cycles", []).append(self.budget_time())
         self.save_state()
         result = self.run_command(["/usr/sbin/uhubctl", "-l", hub_name, "-a", "off"], 20)
         if result.returncode != 0:
@@ -444,7 +463,7 @@ class DtuWatchdog:
         for key, window, limit in (("modem_reconnects", 3600, self.config.max_reconnects_per_hour),
                                    ("usb_resets", 86400, self.config.max_usb_resets_per_day),
                                    ("vbus_cycles", 86400, self.config.max_vbus_cycles_per_day)):
-            if len([ts for ts in self.state.get(key, []) if ts >= self.now()-window]) >= limit:
+            if len([ts for ts in self.state.get(key, []) if ts >= self.budget_time()-window]) >= limit:
                 reasons.append(key + "_budget_exhausted")
         if not self.config.networkmanager_connection:
             reasons.append("networkmanager_connection_not_configured")
@@ -476,7 +495,8 @@ class DtuWatchdog:
 
     def perform_action(self, name):
         self.state["recovery"] = {"phase": "action_in_progress", "action": name,
-                                  "result": "unknown", "reasons": []}
+                                  "result": "unknown", "reasons": [], "started_at": self.now(), "completed_at": None}
+        self.state["last_action"] = {**self.state["recovery"], "historical": True}
         self.save_state()
         self._action_commands = []
         action = getattr(self, name)()
@@ -490,14 +510,24 @@ class DtuWatchdog:
             self.state.setdefault("recovery_blocked", "uncertain_action_requires_manual_review")
         self.state["recovery"]["commands"] = self._action_commands
         self.state["recovery"].update(phase="settling" if outcome != "skipped" else "cooldown",
-                                      result=outcome, reason=action.reason, detail=action.detail)
+                                      result=outcome, reason=action.reason, detail=action.detail, completed_at=self.now())
+        self.state["last_action"] = {**self.state["recovery"], "historical": True}
         self.save_state()
         return action.detail
+
+    def budget_time(self):
+        """Elapsed-time budget axis, anchored for display but never a UTC claim."""
+        anchor = self.state.get("budget_clock", {})
+        if anchor.get("domain") == self._clock_domain:
+            return anchor["wall"] + max(0, self.monotonic() - anchor["monotonic"])
+        # Legacy direct eligibility checks precede evaluate's conservative
+        # migration. Automatic actions always evaluate under the lock first.
+        return self.now()
 
     def record_action(self, key):
         self.state[key] = self.now()
         self.state.setdefault("action_clocks", {})[key] = {
-            "boot_id": self.boot_id, "monotonic": self.monotonic()}
+            "boot_id": self.boot_id, "domain": self._clock_domain, "monotonic": self.monotonic()}
 
     def cooldown_elapsed(self, key: str, seconds: int) -> bool:
         return self.cooldown_remaining(key, seconds) <= 0
@@ -507,7 +537,7 @@ class DtuWatchdog:
         if not last:
             return 0
         clock = self.state.get("action_clocks", {}).get(key, {})
-        if self.boot_id and clock.get("boot_id") == self.boot_id:
+        if clock.get("domain") == self._clock_domain or self.boot_id and clock.get("boot_id") == self.boot_id:
             elapsed = self.monotonic() - clock["monotonic"]
         else:
             elapsed = self.now() - float(last)
@@ -535,16 +565,16 @@ class DtuWatchdog:
     def load_state(self) -> Dict[str, object]:
         path = Path(self.config.state_path)
         if not path.exists():
-            return {"schema_version": 2, "recovery": {"phase": "monitoring", "action": None, "result": "not_attempted", "reasons": []}, "network_failures": 0, "tailscale_failures": 0, "tailscaled_failures": 0, "modem_reconnects": []}
+            return {"schema_version": 3, "recovery": {"phase": "monitoring", "action": None, "result": "not_attempted", "reasons": []}, "network_failures": 0, "tailscale_failures": 0, "tailscaled_failures": 0, "modem_reconnects": []}
         try:
             state = json.loads(path.read_text())
         except Exception:
             return self.blocked_state("persisted_state_corrupt")
         if not isinstance(state, dict):
             return self.blocked_state("persisted_state_invalid")
-        if type(state.get("schema_version", 1)) is not int or state.get("schema_version", 1) not in (1, 2):
+        if type(state.get("schema_version", 1)) is not int or state.get("schema_version", 1) not in (1, 2, 3):
             return self.blocked_state("unsupported_state_schema")
-        if state.get("schema_version") == 2 and (not isinstance(state.get("recovery"), dict) or any(k not in state for k in ("network_failures", "modem_reconnects"))):
+        if state.get("schema_version", 1) >= 2 and (not isinstance(state.get("recovery"), dict) or any(k not in state for k in ("network_failures", "modem_reconnects"))):
             return self.blocked_state("persisted_state_incomplete")
         if not isinstance(state.get("last_healthy", {}), dict):
             return self.blocked_state("persisted_health_invalid")
@@ -565,6 +595,11 @@ class DtuWatchdog:
         anchor = state.get("evaluation_clock")
         if anchor is not None and (not isinstance(anchor, dict) or any(type(anchor.get(k)) not in (int, float) or not math.isfinite(anchor[k]) or anchor[k] < 0 for k in ("wall", "monotonic"))):
             return self.blocked_state("persisted_evaluation_clock_invalid")
+        budget_clock = state.get("budget_clock")
+        if budget_clock is not None and (not isinstance(budget_clock, dict)
+                or not isinstance(budget_clock.get("domain"), str)
+                or any(type(budget_clock.get(k)) not in (int, float) or not math.isfinite(budget_clock[k]) or budget_clock[k] < 0 for k in ("wall", "monotonic"))):
+            return self.blocked_state("persisted_budget_clock_invalid")
         state.setdefault("recovery", {"phase": "migrated", "action": None, "result": "legacy_unknown", "reasons": []})
         if not isinstance(state["recovery"], dict):
             return self.blocked_state("persisted_recovery_invalid")
@@ -580,7 +615,11 @@ class DtuWatchdog:
         if state["recovery"].get("phase") == "action_in_progress":
             state["recovery"].update(phase="blocked", result="interrupted_unknown")
             state["recovery_blocked"] = "interrupted_action_requires_manual_review"
-        state["schema_version"] = 2
+        if state.get("schema_version", 1) < 3:
+            state.setdefault("migration", {"source_schema": state.get("schema_version", 1),
+                                           "previous_result": state["recovery"]["result"],
+                                           "reason": "elapsed_budget_clock_migration"})
+        state["schema_version"] = 3
         state.setdefault("network_failures", state.pop("general_failures", 0))
         state.setdefault("tailscale_failures", 0)
         state.setdefault("tailscaled_failures", 0)
@@ -595,7 +634,7 @@ class DtuWatchdog:
             rejected = base64.b64encode(Path(self.config.state_path).read_bytes()).decode("ascii")
         except OSError:
             rejected = None
-        return {"rejected_state_bytes_base64": rejected,"schema_version": 2, "recovery_blocked": reason,
+        return {"rejected_state_bytes_base64": rejected,"schema_version": 3, "recovery_blocked": reason,
                 "recovery": {"phase": "blocked", "action": None, "result": "unknown", "reasons": [reason]},
                 "network_failures": 0, "tailscale_failures": 0, "tailscaled_failures": 0, "modem_reconnects": []}
 

@@ -78,6 +78,8 @@ class ExplicitCompletionTests(unittest.TestCase):
             dog.evaluate()
             self.assertEqual(dog.state['modem_reconnects'], [10000]*3)
             self.assertFalse(dog.can_reconnect_modem())
+            self.assertEqual(dog.state['migration']['previous_result'], 'legacy_unknown')
+            self.assertEqual(dog.state['recovery']['phase'], 'settling')
             self.assertEqual(dog.state['recovery']['result'], 'legacy_unknown')
 
     def test_writer_offline_initialization_and_close_evidence(self):
@@ -151,7 +153,7 @@ class ExplicitCompletionTests(unittest.TestCase):
     def test_future_schema_and_invalid_enums_clocks_and_numeric_types_block(self):
         base = {'schema_version': 2, 'network_failures': 0, 'modem_reconnects': [],
                 'recovery': {'phase': 'monitoring', 'action': None, 'result': 'not_attempted', 'reasons': []}}
-        mutations = [ {'schema_version': 3}, {'schema_version': True}, {'network_failures': True},
+        mutations = [ {'schema_version': 4}, {'schema_version': True}, {'network_failures': True},
                      {'modem_reconnects': [float('nan')]}, {'modem_reconnects': [-1]},
                      {'last_usb_reset': True}, {'last_modem_reconnect': float('nan')},
                      {'last_vbus_cycle': -1}, {'action_clocks': {'last_usb_reset': {'monotonic': True}}},
