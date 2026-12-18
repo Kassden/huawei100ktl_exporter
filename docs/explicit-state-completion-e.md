@@ -16,6 +16,9 @@ never means the network or hardware recovered. Probes establish separate evidenc
 configuration, thresholds, each cooldown, each hourly/daily budget and prerequisite
 recovery are separate reasons. USB topology/identity/power guards still run before
 any destructive command; their skipped result includes the concrete guard failure.
+Action methods return structured result/reason/detail evidence. Display wording
+does not select the machine outcome; an invalid action return blocks recovery as
+unknown rather than guessing success from a message prefix.
 
 An exclusive file lock serializes evaluation and reloads changed disk evidence.
 Action intent is fsynced before commands, budget consumption before recovery side
