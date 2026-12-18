@@ -198,9 +198,11 @@ class DataCollector:
                         for key, value in persisted_snapshot.items()
                     }
 
+                self.telemetry_spool.set_state("alarm_baseline", self.alarm_baseline())
+
             # Offline collection must start even when Influx is unavailable.
             if not await influxdb_writer.connect() and not self.telemetry_spool:
-                raise RuntimeError("Failed to connect to InfluxDB")
+                raise RuntimeError("Failed to initialize InfluxDB client")
                 
             # Get device information once
             await self._collect_device_info()
@@ -845,7 +847,7 @@ class DataCollector:
             return "minor"
         if warning > 0:
             return "warning"
-        return "none"
+        return "unknown" if any(snapshot.get(k) is None for k in ("number_of_critical_alarms", "number_of_major_alarms", "number_of_minor_alarms", "number_of_warning_alarms", "highest_priority_alarm_code")) else "none"
 
     @staticmethod
     def _read_clock_sync_marker():
@@ -880,7 +882,8 @@ class DataCollector:
                           else 'validated' if expected_serial else 'resolved')
         quality = ("no_data" if not self.field_observations else
                    "complete" if all(self.field_observations.get(k, {}).get("present") for k in TELEMETRY_MAP) else "partial")
-        return {"schemaVersion": 1, "collectionQuality": quality,
+        from alarm_ingest import configuration_state
+        return {"schemaVersion": 1, "alarmInbox": configuration_state(), "collectionQuality": quality,
             "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
             "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state in ("failed", "stopping") else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
@@ -918,18 +921,40 @@ class DataCollector:
         )
         return 0 <= age.total_seconds() <= threshold_seconds
 
+    def readiness_blockers(self):
+        dimensions = self.health_dimensions()
+        blockers = []
+        if not self.is_running:
+            blockers.append("collector:" + self.lifecycle_state)
+        if dimensions["modbus"] != "responding" or not self.modbus_client.is_connected():
+            blockers.append("modbus:" + dimensions["modbus"])
+        if not self.is_collection_fresh():
+            blockers.append("telemetry:" + dimensions["telemetry"])
+        if dimensions["missingCriticalFields"]:
+            blockers.append("missing_critical_fields:" + ",".join(dimensions["missingCriticalFields"]))
+        if dimensions["clock"] != "synchronized":
+            blockers.append("clock:" + dimensions["clock"])
+        if config.spool.enabled and self.telemetry_spool is None:
+            blockers.append("storage:unavailable")
+        if self.telemetry_spool:
+            try:
+                storage = self.telemetry_spool.stats()["storage_state"]
+            except Exception:
+                storage = "unavailable"
+            if storage not in ("writable", "high_water"):
+                blockers.append("storage:" + storage)
+        elif not influxdb_writer.is_initialized():
+            blockers.append("writer:uninitialized")
+        return blockers
+
     def is_ready(self) -> bool:
-        storage_healthy = self.telemetry_spool is not None if config.spool.enabled else True
-        return (
-            self.is_running
-            and self.modbus_client.is_connected()
-            and (influxdb_writer.is_connected() or self.telemetry_spool is not None)
-            and self.is_collection_fresh()
-            and storage_healthy
-            and (not self.field_observations or not self.health_dimensions()["missingCriticalFields"])
-            and (not self.telemetry_spool or self.telemetry_spool.stats()["storage_state"] != "rejecting")
-        )
-    
+        return not self.readiness_blockers()
+
+    def alarm_baseline(self):
+        known = sorted(k for k in ALARM_TRANSITION_FIELDS if (self.last_alarm_snapshot or {}).get(k) is not None)
+        return {"state": "uninitialized" if not known else "initialized" if len(known) == len(ALARM_TRANSITION_FIELDS) else "partial",
+                "fields_known": known}
+
     def get_status(self) -> Dict[str, Any]:
         """Get collector status"""
         status = {
@@ -938,6 +963,9 @@ class DataCollector:
             "last_valid_alarm_observations": self.last_alarm_observations,
             "running": self.is_running,
             "ready": self.is_ready(),
+            "readiness_blockers": self.readiness_blockers(),
+            "alarm_baseline_state": self.alarm_baseline()["state"],
+            "alarm_baseline_fields_known": self.alarm_baseline()["fields_known"],
             "buffer_size": len(self.data_buffer),
             "alarm_event_buffer_size": len(self.alarm_event_buffer),
             "buffer_max_size": self.data_buffer.maxlen,

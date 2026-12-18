@@ -173,11 +173,18 @@ def cloud_delivery_status(collector_status: Dict[str, Any], now: Optional[dateti
     failures = collector_status.get("consecutive_upload_failures", 0)
     oldest = collector_status.get("spool_oldest_at")
     oldest_age_seconds = None
+    oldest_time_invalid = False
     if oldest:
-        oldest_age_seconds = max(0, int((now - datetime.fromisoformat(oldest.replace("Z", "+00:00"))).total_seconds()))
+        try:
+            oldest_age_seconds = int((now - datetime.fromisoformat(oldest.replace("Z", "+00:00"))).total_seconds())
+            oldest_time_invalid = oldest_age_seconds < 0
+        except (ValueError, TypeError):
+            oldest_time_invalid = True
     acknowledged = collector_status.get("spool_acknowledged", 0)
     quarantined = collector_status.get("spool_quarantined", 0)
     reasons = []
+    if oldest_time_invalid:
+        reasons.append("Pending source timestamp invalid or future")
     if quarantined:
         reasons.append("Quarantined points require repair")
     if acknowledged:
@@ -189,12 +196,22 @@ def cloud_delivery_status(collector_status: Dict[str, Any], now: Optional[dateti
     if pending and oldest_age_seconds is not None and oldest_age_seconds > 600:
         reasons.append("Oldest pending point exceeds ten minutes")
     verified = collector_status.get("last_successful_upload_at")
+    verification_age = None
+    if verified:
+        try:
+            verification_age = (now - datetime.fromisoformat(verified.replace("Z", "+00:00"))).total_seconds()
+        except (ValueError, TypeError):
+            reasons.append("Invalid verification timestamp")
+        if verification_age is not None and not 0 <= verification_age <= 600:
+            reasons.append("Verification evidence stale or future")
     status = "degraded" if reasons else ("healthy" if verified else ("buffering" if pending else "unknown"))
     if not reasons and not verified:
         reasons.append("No verified upload yet; buffering pending points" if pending else "No verified upload yet")
     return {
         "status": status,
         "reason": "; ".join(reasons) or None,
+        "verification_age_seconds": verification_age,
+        "verification_freshness": "unknown" if verification_age is None else "fresh" if 0 <= verification_age <= 600 else "stale_or_future",
         "pending": pending,
         "accepted_unverified": acknowledged,
         "quarantined": quarantined,
@@ -209,7 +226,7 @@ async def build_health_payload():
     collector_status = data_collector.get_status()
     api_modbus_connected = modbus_client.is_connected()
     collector_modbus_connected = data_collector.modbus_client.is_connected()
-    influx_connected = influxdb_writer.is_connected()
+    influx_initialized = influxdb_writer.is_initialized()
     collector_ready = data_collector.is_ready()
     cloud_delivery = cloud_delivery_status(collector_status)
 
@@ -227,13 +244,13 @@ async def build_health_payload():
         unhealthy_components.append("collector_modbus")
     if not collector_status["running"]:
         unhealthy_components.append("data_collector")
-    if not influx_connected:
+    if not influx_initialized:
         unhealthy_components.append("influxdb")
     if not collector_status["collection_fresh"]:
         unhealthy_components.append("collection_freshness")
 
     return {
-        "status": "unhealthy" if unhealthy_components else ("degraded" if cloud_delivery["status"] == "degraded" else "healthy"),
+        "status": "unhealthy" if unhealthy_components or not collector_ready else ("healthy" if cloud_delivery["status"] == "healthy" else "degraded"),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "liveness": {
             "status": "alive",
@@ -241,21 +258,24 @@ async def build_health_payload():
         },
         "readiness": {
             "ready": collector_ready,
-            "reason": None if collector_ready else "One or more ingestion dependencies are unhealthy",
+            "reason": "; ".join(collector_status.get("readiness_blockers", [])) or None,
+            "blockers": collector_status.get("readiness_blockers", []),
         },
         "components": {
             "api_modbus": {
-                "status": "connected" if api_modbus_connected else "disconnected",
+                "status": modbus_client.health_state if api_modbus_connected else "disconnected",
+                "port_open": api_modbus_connected,
                 "host": MODBUS_HOST,
                 "port": MODBUS_PORT,
             },
             "collector_modbus": {
-                "status": "connected" if collector_modbus_connected else "disconnected",
+                "status": data_collector.modbus_client.health_state if collector_modbus_connected else "disconnected",
+                "port_open": collector_modbus_connected,
                 "host": MODBUS_HOST,
                 "port": MODBUS_PORT,
             },
             "data_collector": collector_status,
-            "influxdb": {"status": "configured" if influx_connected else "disconnected", "last_verified_source_ts": collector_status.get("last_verified_source_ts")},
+            "influxdb": {**influxdb_writer.evidence(), "status": "initialized" if influx_initialized else "uninitialized", "last_verified_source_ts": collector_status.get("last_verified_source_ts")},
             "cloud_delivery": cloud_delivery,
         },
         "unhealthy_components": unhealthy_components,
