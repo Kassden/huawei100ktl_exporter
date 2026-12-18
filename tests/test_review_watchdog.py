@@ -28,4 +28,3 @@ class ReviewWatchdogTests(unittest.TestCase):
                 result = dog.evaluate()
                 self.assertEqual(result['phase'], 'settling')
                 self.assertEqual(result['settling_until'], stepped + 150)
-

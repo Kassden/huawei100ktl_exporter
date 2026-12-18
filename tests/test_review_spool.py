@@ -31,4 +31,3 @@ class ReviewSpoolTests(unittest.TestCase):
             self.assertLess(spool.conn.execute('PRAGMA page_count').fetchone()[0], 30)
             self.assertEqual(spool.conn.execute('PRAGMA synchronous').fetchone()[0], 2)
             spool.close()
-
