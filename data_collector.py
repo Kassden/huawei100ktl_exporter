@@ -459,8 +459,12 @@ class DataCollector:
         try:
             telemetry = await self._collect_telemetry_data()
             collected_at = datetime.now(timezone.utc)
-            if os.getenv("EXPECTED_DEVICE_SERIAL") and self.identity_link_id != self.current_identity_link():
-                await self._collect_device_info()
+            expected_serial = os.getenv("EXPECTED_DEVICE_SERIAL")
+            if expected_serial:
+                if self.identity_link_id != self.current_identity_link() or self.identity_serial_observed != expected_serial:
+                    await self._collect_device_info()
+                if self.identity_link_id != self.current_identity_link() or self.identity_serial_observed != expected_serial:
+                    raise RuntimeError("Expected device serial is not confirmed on current connection")
             if self.is_running and any((self.device_info or {}).get(k) is None for k in DEVICE_MAP) and time.monotonic() - self.identity_refresh_at > 3600:
                 self.identity_refresh_at = time.monotonic()
                 try:

@@ -6,6 +6,23 @@ from data_collector import DataCollector
 
 
 class CurrentIdentityTests(unittest.TestCase):
+    def test_collection_after_mismatch_never_buffers_unauthorized_telemetry(self):
+        async def run():
+            collector = DataCollector()
+            collector._deadline_read = AsyncMock(return_value=[0])
+            collector._parse_device_value = lambda registers, kind: 'REPLACEMENT' if kind == 'string' else 1
+            collector._collect_telemetry_data = AsyncMock(return_value={'active_power': 42})
+            with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': 'EXPECTED'}):
+                with self.assertRaisesRegex(RuntimeError, 'serial'):
+                    await collector._collect_device_info()
+                for _ in range(2):
+                    await collector._collect_and_buffer_data()
+                    self.assertEqual(len(collector.data_buffer), 0)
+                    self.assertIsNone(collector.last_successful_collection_at)
+                    self.assertEqual(collector.health_dimensions()['identityValidation'], 'mismatch')
+                self.assertEqual(collector.consecutive_collection_failures, 2)
+        asyncio.run(run())
+
     def test_cached_matching_serial_cannot_authorize_current_read_timeout(self):
         async def run():
             collector = DataCollector()
