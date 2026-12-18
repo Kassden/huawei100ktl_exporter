@@ -6,6 +6,26 @@ from data_collector import DataCollector
 
 
 class CurrentIdentityTests(unittest.TestCase):
+    def test_optional_refresh_timeout_cannot_invalidate_authorization_then_buffer(self):
+        async def run():
+            collector = DataCollector()
+            collector.is_running = True
+            collector.device_info = {'serial_number': 'EXPECTED', 'model': 'model'}
+            collector.identity_serial_observed = 'EXPECTED'
+            collector.identity_link_id = collector.current_identity_link()
+            collector._collect_telemetry_data = AsyncMock(return_value={'active_power': 42})
+            async def expired():
+                collector.identity_serial_observed = None
+                collector.identity_link_id = None
+                raise TimeoutError()
+            collector._collect_device_info = expired
+            with patch.dict('os.environ', {'EXPECTED_DEVICE_SERIAL': 'EXPECTED'}), patch('data_collector.time.monotonic', return_value=4000):
+                await collector._collect_and_buffer_data()
+                self.assertEqual(len(collector.data_buffer), 0)
+                self.assertEqual(collector.health_dimensions()['identityValidation'], 'unverified')
+                self.assertIsNone(collector.last_successful_collection_at)
+        asyncio.run(run())
+
     def test_collection_after_mismatch_never_buffers_unauthorized_telemetry(self):
         async def run():
             collector = DataCollector()

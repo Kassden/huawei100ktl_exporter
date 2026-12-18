@@ -463,14 +463,14 @@ class DataCollector:
             if expected_serial:
                 if self.identity_link_id != self.current_identity_link() or self.identity_serial_observed != expected_serial:
                     await self._collect_device_info()
-                if self.identity_link_id != self.current_identity_link() or self.identity_serial_observed != expected_serial:
-                    raise RuntimeError("Expected device serial is not confirmed on current connection")
             if self.is_running and any((self.device_info or {}).get(k) is None for k in DEVICE_MAP) and time.monotonic() - self.identity_refresh_at > 3600:
                 self.identity_refresh_at = time.monotonic()
                 try:
                     await self._collect_device_info()
                 except TimeoutError:
-                    logger.warning("Identity refresh deadline reached; retaining validated identity")
+                    logger.warning("Identity refresh deadline reached; retained metadata is not current validation")
+            if expected_serial and (self.identity_link_id != self.current_identity_link() or self.identity_serial_observed != expected_serial):
+                raise RuntimeError("Expected device serial is not confirmed on current connection")
             self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
             alarm_observations = {**self.last_alarm_observations, **{k: {"value": telemetry[k], "sourceTime": collected_at.isoformat()} for k in ALARM_TRANSITION_FIELDS if telemetry.get(k) is not None}}
             previous_alarm_snapshot = self.last_alarm_snapshot
