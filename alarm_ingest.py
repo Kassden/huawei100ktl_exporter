@@ -15,6 +15,13 @@ def event_envelope(record):
     return event
 
 
+def configuration_state():
+    url, token = os.getenv('ALARM_INGEST_URL'), os.getenv('ALARM_INGEST_TOKEN')
+    if not url and not token:
+        return "opted_out"
+    return "configured" if url and token and url.startswith('https://') else "invalid_configuration"
+
+
 async def deliver(records):
     url, token = os.getenv('ALARM_INGEST_URL'), os.getenv('ALARM_INGEST_TOKEN')
     if not url and not token:

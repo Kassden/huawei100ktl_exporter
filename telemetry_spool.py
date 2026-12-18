@@ -144,6 +144,9 @@ class TelemetrySpool:
                 for point in points:
                     self.enqueue(**point)
                 self.set_state("last_alarm_snapshot", alarm_snapshot)
+                from data_collector import ALARM_TRANSITION_FIELDS
+                known = sorted(k for k in ALARM_TRANSITION_FIELDS if alarm_snapshot.get(k) is not None)
+                self.set_state("alarm_baseline", {"state": "uninitialized" if not known else "initialized" if len(known) == len(ALARM_TRANSITION_FIELDS) else "partial", "fields_known": known})
                 if alarm_observations is not None:
                     self.set_state("last_alarm_observations", alarm_observations)
         except Exception:

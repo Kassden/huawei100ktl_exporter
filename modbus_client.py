@@ -212,6 +212,7 @@ class HuaweiModbusClient:
         return self.client is not None and self.client.connected
 
     def close(self):
+        self.health_state = "disconnected"
         if self.client:
             try:
                 self.client.close()
