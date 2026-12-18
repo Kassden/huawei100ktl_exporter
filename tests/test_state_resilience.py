@@ -201,7 +201,7 @@ class ResilienceTests(unittest.TestCase):
         c = self.collector()
         self.point(c)
         writer = InfluxDBWriter()
-        writer._connected = True
+        writer._initialized = True
         writer.client = Mock()
         writer.write_api = Mock()
         for status, body, kind in [(401, '', 'auth'), (403, '', 'auth'), (429, '', 'retryable'), (503, '', 'retryable'), (413, '', 'split'), (400, 'bad request configuration', 'retryable'), (422, 'field type conflict', 'invalid')]:

@@ -243,7 +243,7 @@ class ReadbackTests(unittest.TestCase):
         writer = InfluxDBWriter()
         writer.client = Mock()
         writer.write_api = Mock()
-        writer._connected = True
+        writer._initialized = True
         record = SpoolRecord(1, "2026-09-20T00:00:00Z", "huawei_sun2000", "site", "device",
                              {"active_power": 12.5}, {"site_id": "site", "device_id": "device"},
                              "huawei_sun2000,device_id=device,site_id=site active_power=12.5 1790000000", "hash", 0)
