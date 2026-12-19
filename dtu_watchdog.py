@@ -17,6 +17,11 @@ from typing import Callable, Dict, List, Optional
 
 CommandRunner = Callable[[List[str], int], subprocess.CompletedProcess]
 
+# Persisted writer/reader vocabulary. backoff also accepts schema-3 states written
+# by older releases after a skipped action; unknown phases still fail closed.
+RECOVERY_PHASES = frozenset(("monitoring", "migrated", "action_in_progress", "blocked",
+    "settling", "cooldown", "budget_exhausted", "observe", "auth_required", "backoff"))
+
 
 @dataclass(frozen=True)
 class RecoveryActionOutcome:
@@ -244,12 +249,21 @@ class DtuWatchdog:
             result["phase"] = "observe" if self.config.mode != "auto" else ("monitoring" if general and not tailscale_degraded else "cooldown")
         if result["phase"] == "cooldown" and any(r.endswith("budget_exhausted") for r in result["budget_reason"]):
             result["phase"] = "budget_exhausted"
-        if not actions and result["phase"] != "settling":
+        if actions and self.state["recovery"].get("result") == "skipped" and result["phase"] == "backoff":
+            # A guard skipped execution; do not replace its completed outcome's
+            # valid cooldown phase with the broad network observation phase.
+            result["phase"] = "cooldown"
+        preserve_uncertainty = bool(self.state.get("recovery_blocked")) and self.state["recovery"].get("result") in ("interrupted_unknown", "unknown")
+        if not actions and result["phase"] != "settling" and not preserve_uncertainty:
             if self.state["recovery"].get("action") is not None:
                 self.state.setdefault("last_action", {**self.state["recovery"], "historical": True, "started_at": None, "completed_at": None})
             self.state["recovery"] = {"phase": result["phase"], "action": None, "result": "not_attempted", "reasons": result["budget_reason"]}
         self.state["recovery"]["phase"] = result["phase"]
-        self.state["recovery"]["reasons"] = result["budget_reason"]
+        if preserve_uncertainty:
+            self.state["recovery"]["reasons"] = list(dict.fromkeys([
+                *self.state["recovery"].get("reasons", []), self.state["recovery_blocked"]]))
+        else:
+            self.state["recovery"]["reasons"] = result["budget_reason"]
         result["recovery"] = dict(self.state["recovery"])
         result["last_action"] = self.state.get("last_action")
         evidence = {
@@ -604,7 +618,7 @@ class DtuWatchdog:
         if not isinstance(state["recovery"], dict):
             return self.blocked_state("persisted_recovery_invalid")
         recovery = state["recovery"]
-        if (recovery.get("phase") not in ("monitoring", "migrated", "action_in_progress", "blocked", "settling", "cooldown", "budget_exhausted", "observe", "auth_required")
+        if (recovery.get("phase") not in RECOVERY_PHASES
                 or recovery.get("action") not in (None, "restart_tailscale", "reconnect_modem", "reset_modem_usb", "cycle_modem_vbus")
                 or recovery.get("result") not in ("not_attempted", "legacy_unknown", "unknown", "interrupted_unknown", "skipped", "failed", "command_succeeded")
                 or not isinstance(recovery.get("reasons"), list)
@@ -614,6 +628,7 @@ class DtuWatchdog:
             return self.blocked_state("persisted_health_time_invalid")
         if state["recovery"].get("phase") == "action_in_progress":
             state["recovery"].update(phase="blocked", result="interrupted_unknown")
+            state["last_action"] = {**state["recovery"], "historical": True}
             state["recovery_blocked"] = "interrupted_action_requires_manual_review"
         if state.get("schema_version", 1) < 3:
             state.setdefault("migration", {"source_schema": state.get("schema_version", 1),
