@@ -258,7 +258,7 @@ class ResilienceTests(unittest.TestCase):
                 self.assertEqual(c.health_dimensions()['collector'], 'degraded')
                 self.assertIn('inverter_state', c.health_dimensions()['missingCriticalFields'])
             else:
-                self.assertEqual(calls[:7], [TELEMETRY_MAP[k]['address'] for k in c.CRITICAL_TELEMETRY_FIELDS])
+                self.assertEqual(calls[:len(c.CRITICAL_TELEMETRY_FIELDS)], [TELEMETRY_MAP[k]['address'] for k in c.CRITICAL_TELEMETRY_FIELDS])
         for stall_at in ('inverter_state', 'grid_voltage_L1_L2'):
             asyncio.run(run(stall_at))
 

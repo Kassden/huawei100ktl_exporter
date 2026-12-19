@@ -1,6 +1,6 @@
 import os
-from typing import Optional
-from pydantic import BaseModel, Field
+from typing import Optional, Literal
+from pydantic import BaseModel, Field, field_validator
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -21,6 +21,19 @@ def env_optional_int(name: str) -> Optional[int]:
     if parsed <= 0:
         raise ValueError(f"{name} must be greater than 0")
     return parsed
+
+def configured_pv_inputs() -> tuple[int, ...]:
+    value = os.environ.get("CONFIGURED_PV_INPUTS")
+    if value is None:
+        return tuple(range(1, 21))
+    try:
+        inputs = tuple(int(part.strip()) for part in value.split(","))
+    except ValueError as exc:
+        raise ValueError("CONFIGURED_PV_INPUTS requires comma-separated input numbers 1..20") from exc
+    if not inputs or len(set(inputs)) != len(inputs) or any(i < 1 or i > 20 for i in inputs):
+        raise ValueError("CONFIGURED_PV_INPUTS requires distinct input numbers 1..20")
+    return tuple(sorted(inputs))
+
 
 def default_modbus_unit_id() -> int:
     configured = os.environ.get("SUN2000_MODBUS_UNIT_ID")
@@ -59,6 +72,10 @@ class ExporterConfig(BaseModel):
     """Main exporter configuration"""
     device_id: str = Field(default_factory=lambda: os.environ.get("DEVICE_ID", "inverter_001"))
     site_id: str = Field(default_factory=lambda: os.environ.get("SITE_ID", "site_001"))
+    configured_pv_inputs: tuple[int, ...] = Field(default_factory=configured_pv_inputs)
+    standby_sampling_enabled: bool = Field(default_factory=lambda: env_bool("STANDBY_SAMPLING_ENABLED", True))
+    noncritical_interval: int = Field(default_factory=lambda: int(os.environ.get("NONCRITICAL_INTERVAL", "300")), ge=60, le=300, validate_default=True)
+    metadata_mode: Literal["separate", "legacy"] = Field(default_factory=lambda: os.environ.get("DEVICE_METADATA_MODE", "separate"), validate_default=True)
     collection_interval: int = Field(default_factory=lambda: int(os.environ.get("COLLECTION_INTERVAL", "60")))  # seconds
     upload_interval: Optional[int] = Field(default_factory=lambda: env_optional_int("UPLOAD_INTERVAL"))
     batch_size: int = Field(default_factory=lambda: int(os.environ.get("BATCH_SIZE", "10")))
@@ -66,6 +83,13 @@ class ExporterConfig(BaseModel):
     retry_delay: int = Field(default_factory=lambda: int(os.environ.get("RETRY_DELAY", "5")))  # seconds
     enable_control: bool = Field(default_factory=lambda: env_bool("EXPORTER_ENABLE_CONTROL", False))
     stale_after_seconds: int = Field(default_factory=lambda: int(os.environ.get("EXPORTER_STALE_AFTER_SECONDS", "180")))
+
+    @field_validator("configured_pv_inputs")
+    @classmethod
+    def validate_pv_inputs(cls, value):
+        if not value or len(set(value)) != len(value) or any(i < 1 or i > 20 for i in value):
+            raise ValueError("configured_pv_inputs requires distinct input numbers 1..20")
+        return tuple(sorted(value))
 
 class SpoolConfig(BaseModel):
     """Durable local telemetry spool configuration"""
