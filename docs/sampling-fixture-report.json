@@ -1,0 +1,308 @@
+{
+  "cases": [
+    {
+      "metadata_change_utf8_bytes": 0,
+      "name": "baseline_full_all20_legacy",
+      "samples": [
+        {
+          "elapsed_seconds": 0,
+          "mode": "full",
+          "read_calls": 39,
+          "registers_requested": 95,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 60,
+          "mode": "full",
+          "read_calls": 39,
+          "registers_requested": 95,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 120,
+          "mode": "full",
+          "read_calls": 39,
+          "registers_requested": 95,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 180,
+          "mode": "full",
+          "read_calls": 39,
+          "registers_requested": 95,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 240,
+          "mode": "full",
+          "read_calls": 39,
+          "registers_requested": 95,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 300,
+          "mode": "full",
+          "read_calls": 39,
+          "registers_requested": 95,
+          "telemetry_utf8_bytes": 2316
+        }
+      ],
+      "total_read_calls": 234,
+      "total_registers_requested": 570,
+      "total_telemetry_and_metadata_utf8_bytes": 13896
+    },
+    {
+      "metadata_change_utf8_bytes": 798,
+      "name": "optimized_full_even10_separate",
+      "samples": [
+        {
+          "elapsed_seconds": 0,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 60,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 120,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 180,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 240,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 300,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        }
+      ],
+      "total_read_calls": 288,
+      "total_registers_requested": 450,
+      "total_telemetry_and_metadata_utf8_bytes": 9126
+    },
+    {
+      "metadata_change_utf8_bytes": 798,
+      "name": "optimized_standby_even10_separate",
+      "samples": [
+        {
+          "elapsed_seconds": 0,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 60,
+          "mode": "standby_no_irradiation",
+          "read_calls": 11,
+          "registers_requested": 12,
+          "telemetry_utf8_bytes": 373
+        },
+        {
+          "elapsed_seconds": 120,
+          "mode": "standby_no_irradiation",
+          "read_calls": 11,
+          "registers_requested": 12,
+          "telemetry_utf8_bytes": 373
+        },
+        {
+          "elapsed_seconds": 180,
+          "mode": "standby_no_irradiation",
+          "read_calls": 11,
+          "registers_requested": 12,
+          "telemetry_utf8_bytes": 373
+        },
+        {
+          "elapsed_seconds": 240,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 300,
+          "mode": "standby_no_irradiation",
+          "read_calls": 11,
+          "registers_requested": 12,
+          "telemetry_utf8_bytes": 373
+        }
+      ],
+      "total_read_calls": 140,
+      "total_registers_requested": 198,
+      "total_telemetry_and_metadata_utf8_bytes": 5066
+    },
+    {
+      "metadata_change_utf8_bytes": 0,
+      "name": "baseline_pv_fallback_all20_legacy",
+      "samples": [
+        {
+          "elapsed_seconds": 0,
+          "mode": "full",
+          "read_calls": 79,
+          "registers_requested": 135,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 60,
+          "mode": "full",
+          "read_calls": 79,
+          "registers_requested": 135,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 120,
+          "mode": "full",
+          "read_calls": 79,
+          "registers_requested": 135,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 180,
+          "mode": "full",
+          "read_calls": 79,
+          "registers_requested": 135,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 240,
+          "mode": "full",
+          "read_calls": 79,
+          "registers_requested": 135,
+          "telemetry_utf8_bytes": 2316
+        },
+        {
+          "elapsed_seconds": 300,
+          "mode": "full",
+          "read_calls": 79,
+          "registers_requested": 135,
+          "telemetry_utf8_bytes": 2316
+        }
+      ],
+      "total_read_calls": 474,
+      "total_registers_requested": 810,
+      "total_telemetry_and_metadata_utf8_bytes": 13896
+    },
+    {
+      "metadata_change_utf8_bytes": 798,
+      "name": "optimized_pv_fallback_even10_separate",
+      "samples": [
+        {
+          "elapsed_seconds": 0,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 60,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 120,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 180,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 240,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        },
+        {
+          "elapsed_seconds": 300,
+          "mode": "full",
+          "read_calls": 48,
+          "registers_requested": 75,
+          "telemetry_utf8_bytes": 1388
+        }
+      ],
+      "total_read_calls": 288,
+      "total_registers_requested": 450,
+      "total_telemetry_and_metadata_utf8_bytes": 9126
+    }
+  ],
+  "delivery_cases": [
+    {
+      "all_measurement_utf8_bytes": 15466,
+      "measurements": {
+        "exporter_health": {
+          "rows": 2,
+          "utf8_bytes": 1522
+        },
+        "huawei_sun2000": {
+          "rows": 6,
+          "utf8_bytes": 13944
+        }
+      },
+      "name": "baseline_full_all20_legacy"
+    },
+    {
+      "all_measurement_utf8_bytes": 10181,
+      "measurements": {
+        "device_info": {
+          "rows": 1,
+          "utf8_bytes": 806
+        },
+        "exporter_health": {
+          "rows": 4,
+          "utf8_bytes": 5059
+        },
+        "huawei_sun2000": {
+          "rows": 6,
+          "utf8_bytes": 4316
+        }
+      },
+      "name": "optimized_standby_even10_separate"
+    }
+  ],
+  "fixture": "heartbeat: standby bit=1/device=0xA000/power=0/all alarms=0; other registers=100; complete synthetic string identity",
+  "fixture_version": 1,
+  "scope": "Actual collector register calls and actual Influx serializer. Six samples at 0..300 seconds inclusive. UTF-8 line protocol excludes newline, health/alarm rows, HTTP/TLS/gzip and network overhead. Metadata emitted once. No live traffic claim.",
+  "source_sha256": {
+    ".env.example": "f998b9219bd4ee031f3e403fa1a1c497774170133c99250fef5b0def6a43e4d2",
+    "config.py": "bd9e36985519ca34bed078ec5e4172b3b7e4fef16eeeb3e893de23fc05e92315",
+    "data_collector.py": "3b1fd7ed6dd15d6751900e4aa86add15efd4686ba9cee3b7b9e125fdab096277",
+    "influxdb_writer.py": "7e912c19403dfef1cbbdf14cc25f7f3df6ab3e6c13c43a02c7b54ed7a828ad2b",
+    "modbus_client.py": "2c30fdf22584d9af6ec95f576950a6d39c3deb1fb15817013129c98e1922fce6",
+    "sampling_policy.py": "d3c4f133d0a7e2db374a12a5433924741691f7deb555b62fe6cb344f7d90d6ba",
+    "telemetry_spool.py": "9a5d8cb7cfe35e0fdc21ab04b812376bc2f2aefa4a2e63d28edf7dd1863a79c7",
+    "tests/measure_sampling_fixture.py": "ab98f09d7ea0892c1e841314f1d217b8faec22106f06f9e61cc1cfd61637efe7",
+    "tests/test_sampling_optimization.py": "1db21e264ee646ba22572183f93439a8823717e4d1bb818e0846b66424bfc88e",
+    "tests/test_state_resilience.py": "d97f7b6dece05472601d109782b44d4a9a08a4452ab582e22bcc81ba330ec14d"
+  }
+}
