@@ -20,6 +20,8 @@ class TelemetryPoint:
     site_id: str
     measurements: Dict[str, Any]
     device_info: Optional[Dict[str, Any]] = None
+    separate_metadata: bool = False
+    metadata_fingerprint: Optional[str] = None
 
 @dataclass
 class AlarmEventPoint:
@@ -114,12 +116,9 @@ class InfluxDBWriter:
             .tag("site_id", telemetry_point.site_id) \
             .time(telemetry_point.timestamp, WritePrecision.S)
         
-        # Add device info as tags if available
-        if telemetry_point.device_info:
-            for key, value in telemetry_point.device_info.items():
-                if value is not None:
-                    point = point.tag(f"device_{key}", str(value))
-        
+        for key, value in self.telemetry_tags(telemetry_point).items():
+            point.tag(key, value)
+
         # Add measurements as fields
         for key, value in telemetry_point.measurements.items():
             if value is not None:
@@ -135,10 +134,13 @@ class InfluxDBWriter:
             "device_id": telemetry_point.device_id,
             "site_id": telemetry_point.site_id,
         }
-        if telemetry_point.device_info:
+        if telemetry_point.device_info and not telemetry_point.separate_metadata:
             for key, value in telemetry_point.device_info.items():
                 if value is not None:
                     tags[f"device_{key}"] = str(value)
+        if telemetry_point.separate_metadata and telemetry_point.metadata_fingerprint:
+            # Collector grants this reference only from its validated metadata payload.
+            tags["metadata_fingerprint"] = telemetry_point.metadata_fingerprint
         return tags
 
     def telemetry_fields(self, telemetry_point: TelemetryPoint) -> Dict[str, Any]:
@@ -147,6 +149,36 @@ class InfluxDBWriter:
             for key, value in telemetry_point.measurements.items()
             if value is not None
         }
+
+    @staticmethod
+    def device_metadata_version(device_id, site_id, device_info):
+        """Single canonical encoding for both telemetry links and metadata records."""
+        import hashlib
+        import json
+        fields = {k: float(v) if isinstance(v, (int, float)) else str(v)
+                  for k, v in device_info.items() if v is not None}
+        canonical = json.dumps({"fields": fields,
+                               "tags": {"device_id": device_id, "site_id": site_id}},
+                               sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return fields, hashlib.sha256(canonical.encode()).hexdigest()
+
+    def device_info_payload(self, timestamp, device_id, site_id, fields):
+        """Immutable metadata change record; fingerprint also distinguishes same-second changes."""
+        import hashlib
+        import json
+        fields, fingerprint = self.device_metadata_version(device_id, site_id, fields)
+        tags = {"device_id": device_id, "site_id": site_id}
+        tags["metadata_fingerprint"] = fingerprint
+        point = Point("device_info").time(timestamp, WritePrecision.S)
+        for key, value in tags.items():
+            point.tag(key, value)
+        for key, value in fields.items():
+            point.field(key, value)
+        scope = hashlib.sha256(json.dumps([site_id, device_id]).encode()).hexdigest()
+        return {"state_key": "device_info_emitted:" + scope, "fingerprint": fingerprint,
+                "point": dict(source_ts=timestamp, measurement="device_info", site=site_id,
+                              device=device_id, fields=fields, tags=tags,
+                              line_protocol=point.to_line_protocol())}
 
     def _create_alarm_event_point(self, event: AlarmEventPoint) -> Point:
         """Convert alarm event to an InfluxDB Point"""

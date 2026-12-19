@@ -15,6 +15,7 @@ from collections import deque
 from config import config
 from influxdb_writer import AlarmEventPoint, TelemetryPoint, influxdb_writer
 from telemetry_spool import TelemetrySpool
+from sampling_policy import POLICY_VERSION, HEARTBEAT_FIELDS, pv_input, standby_no_irradiation
 
 # Import the modbus client classes
 from modbus_client import (
@@ -136,6 +137,10 @@ class DataCollector:
             stopbits=config.modbus.stopbits,
         )
         self.device_info: Optional[Dict[str, Any]] = None
+        self.device_info_observed_at = None
+        self.sampling_mode = "full"
+        self.intentionally_omitted_fields = []
+        self._last_full_sample = None
         self.identity_serial_observed: Optional[str] = None
         self.identity_observed_at: Optional[str] = None
         self.identity_link_id = None
@@ -215,7 +220,7 @@ class DataCollector:
             # Start scheduled data collection
             self.scheduler.add_job(
                 self._collect_and_buffer_data,
-                trigger=IntervalTrigger(seconds=config.exporter.collection_interval),
+                trigger=IntervalTrigger(seconds=min(config.exporter.collection_interval, 60)),
                 id='collect_data',
                 max_instances=1,
                 coalesce=True,
@@ -305,10 +310,7 @@ class DataCollector:
         else:
             return regs[0] if len(regs) == 1 else regs
     
-    CRITICAL_TELEMETRY_FIELDS = (
-        "active_power", "inverter_state", "device_state", *ALARM_BIT_FIELDS,
-        "highest_priority_alarm_code",
-    )
+    CRITICAL_TELEMETRY_FIELDS = HEARTBEAT_FIELDS
 
     COLLECTION_BUDGET_SECONDS = 45
     IDENTITY_BUDGET_SECONDS = 20
@@ -367,6 +369,8 @@ class DataCollector:
             if current_serial and cached.get("serial_number") and current_serial != cached["serial_number"]:
                 cached = {}  # Do not mix a replacement device with prior metadata.
             self.device_info = {**cached, **{k: v for k, v in device_info.items() if v is not None and v != ""}}
+            if self.identity_serial_observed and self.identity_link_id == self.current_identity_link():
+                self.device_info_observed_at = datetime.fromisoformat(self.identity_observed_at)
             expected = os.getenv("EXPECTED_DEVICE_SERIAL")
             if expected and (self.identity_serial_observed != expected or self.identity_link_id != self.current_identity_link()):
                 raise RuntimeError("Expected device serial does not match observed identity")
@@ -397,62 +401,90 @@ class DataCollector:
             return regs[0] if len(regs) == 1 else regs
     
     async def _collect_telemetry_data(self) -> Dict[str, Any]:
-        """Collect current telemetry data from the inverter"""
-        deadline = time.monotonic() + self.COLLECTION_BUDGET_SECONDS
+        """Poll the full safety heartbeat before deciding this cycle's omissions."""
+        sample_started = time.monotonic()
+        deadline = sample_started + self.COLLECTION_BUDGET_SECONDS
         telemetry = dict.fromkeys(TELEMETRY_MAP)
+        self.intentionally_omitted_fields = []
+        self.sampling_mode = "full"
+        configured = set(config.exporter.configured_pv_inputs)
+        excluded = {k for k in TELEMETRY_MAP if pv_input(k) is not None and pv_input(k) not in configured}
         expired = False
-        pv_block = None
-        
-        keys = (*self.CRITICAL_TELEMETRY_FIELDS, *(k for k in TELEMETRY_MAP if k not in self.CRITICAL_TELEMETRY_FIELDS))
-        for key in keys:
+
+        async def read_field(key, regs=None):
             spec = TELEMETRY_MAP[key]
-            if time.monotonic() >= deadline:
-                expired = True
-                break
             try:
-                # The map defines a contiguous 40-register PV range only.
-                # Never span undocumented gaps; isolate unsupported blocks.
-                if key == "pv1_voltage":
-                    try:
-                        pv_block = await self._deadline_read(deadline, 32016, 40)
-                    except TimeoutError:
-                        raise
-                    except Exception:
-                        pv_block = None
-                if key.startswith("pv") and pv_block is not None:
-                    offset = spec["address"] - 32016
-                    regs = pv_block[offset:offset + spec["count"]]
-                else:
+                if regs is None:
                     regs = await self._deadline_read(deadline, spec["address"], spec["count"])
                 value = self._parse_telemetry_value(regs, spec["type"])
-                
                 if value is not None and isinstance(value, (int, float)):
-                    # Apply scaling
-                    scale = spec.get("scale", 1)
-                    value = round(value * scale, 6)
-                    
+                    value = round(value * spec.get("scale", 1), 6)
                 telemetry[key] = value
-                    
             except TimeoutError:
                 if time.monotonic() >= deadline:
-                    expired = True
-                    break
-            except Exception as e:
-                logger.warning(f"Failed to read telemetry {key}: {e}")
-                telemetry[key] = None
-        
-        # Log summary of collection
-        total_count = len(TELEMETRY_MAP)
-        success_count = sum(value is not None for value in telemetry.values())
-        logger.debug(f"Collected {success_count}/{total_count} telemetry points")
+                    raise
+            except Exception as error:
+                logger.warning("Failed to read telemetry %s: %s", key, error)
 
-        if success_count == 0:
+        try:
+            for key in self.CRITICAL_TELEMETRY_FIELDS:
+                await read_field(key)
+            current_identity = (bool(self.identity_serial_observed)
+                                and self.identity_link_id == self.current_identity_link()
+                                and self.identity_serial_observed == (self.device_info or {}).get("serial_number")
+                                and (not os.getenv("EXPECTED_DEVICE_SERIAL")
+                                     or self.identity_serial_observed == os.getenv("EXPECTED_DEVICE_SERIAL")))
+            eligible = (config.exporter.standby_sampling_enabled
+                        and config.exporter.collection_interval == 60
+                        and standby_no_irradiation(telemetry,
+                            clock_synchronized=self.clock_state() == "synchronized",
+                            current_identity=current_identity))
+            full_due = (self._last_full_sample is None
+                        or sample_started - self._last_full_sample + min(config.exporter.collection_interval, 60) >= config.exporter.noncritical_interval)
+            optional = [k for k in TELEMETRY_MAP if k not in self.CRITICAL_TELEMETRY_FIELDS and k not in excluded]
+            if eligible and not full_due:
+                self.sampling_mode = "standby_no_irradiation"
+                self.intentionally_omitted_fields = sorted(optional)
+            else:
+                # A failed forced-full read must not reuse an earlier standby baseline.
+                self._last_full_sample = None
+                # Read only configured contiguous PV runs. Never span unused inputs.
+                blocks = {}
+                for input_number in sorted(configured):
+                    if input_number - 1 not in configured:
+                        end = input_number
+                        while end + 1 in configured:
+                            end += 1
+                        address = 32016 + (input_number - 1) * 2
+                        count = (end - input_number + 1) * 2
+                        blocks[address] = count
+                pv_registers = {}
+                for key in optional:
+                    spec = TELEMETRY_MAP[key]
+                    if spec["address"] in blocks:
+                        try:
+                            address = spec["address"]
+                            regs = await self._deadline_read(deadline, address, blocks[address])
+                            if len(regs) != blocks[address]:
+                                raise ValueError("Incomplete PV register block")
+                            pv_registers.update({address + i: [v] for i, v in enumerate(regs)})
+                        except TimeoutError:
+                            if time.monotonic() >= deadline:
+                                raise
+                        except Exception:
+                            pass  # Existing bounded individual fallback.
+                    await read_field(key, pv_registers.get(spec["address"]) if pv_input(key) is not None else None)
+                if all(telemetry[k] is not None for k in optional):
+                    self._last_full_sample = sample_started
+        except TimeoutError:
+            self._last_full_sample = None
+            expired = True
+        if not any(v is not None for v in telemetry.values()):
             if expired:
                 raise TimeoutError("Collection deadline reached without usable telemetry")
             raise RuntimeError("Failed to collect any telemetry points from inverter")
-        
         return telemetry
-    
+
     @tracked_job
     async def _collect_and_buffer_data(self):
         """Collect telemetry data and add to buffer"""
@@ -471,18 +503,28 @@ class DataCollector:
                     logger.warning("Identity refresh deadline reached; retained metadata is not current validation")
             if expected_serial and (self.identity_link_id != self.current_identity_link() or self.identity_serial_observed != expected_serial):
                 raise RuntimeError("Expected device serial is not confirmed on current connection")
-            self.field_observations = {k: {"present": v is not None, "sourceTime": collected_at.isoformat() if v is not None else None} for k, v in telemetry.items()}
+            self.field_observations = {
+                k: {"present": v is not None,
+                    "sourceTime": collected_at.isoformat() if v is not None else None,
+                    "status": ("not_configured" if pv_input(k) is not None and pv_input(k) not in config.exporter.configured_pv_inputs
+                               else "intentionally_omitted" if k in self.intentionally_omitted_fields
+                               else "measured" if v is not None else "missing")}
+                for k, v in telemetry.items()}
+
             alarm_observations = {**self.last_alarm_observations, **{k: {"value": telemetry[k], "sourceTime": collected_at.isoformat()} for k in ALARM_TRANSITION_FIELDS if telemetry.get(k) is not None}}
             previous_alarm_snapshot = self.last_alarm_snapshot
             alarm_events = self._build_alarm_events(telemetry, collected_at)
             
-            # Create telemetry point
+            metadata = self._metadata_payload()
+            # Bind the sample to precisely the payload committed with this collection.
             point = TelemetryPoint(
                 timestamp=collected_at,
                 device_id=config.exporter.device_id,
                 site_id=config.exporter.site_id,
                 measurements=telemetry,
-                device_info=self.device_info
+                device_info=self.device_info,
+                separate_metadata=self.separate_metadata_enabled(),
+                metadata_fingerprint=metadata["fingerprint"] if metadata else None,
             )
             
             if self.telemetry_spool:
@@ -492,6 +534,7 @@ class DataCollector:
                         + [self._spool_alarm_payload(event) for event in alarm_events],
                         self.last_alarm_snapshot,
                         alarm_observations,
+                        metadata=metadata,
                     )
                 except Exception:
                     self.last_alarm_snapshot = previous_alarm_snapshot
@@ -520,6 +563,7 @@ class DataCollector:
                 await self._upload_batch()
                 
         except Exception as e:
+            self._last_full_sample = None
             self.last_failed_collection_at = datetime.now(timezone.utc)
             self.consecutive_collection_failures += 1
             try:
@@ -587,6 +631,21 @@ class DataCollector:
             self.consecutive_upload_failures += 1
             logger.error(f"Error uploading batch: {e}")
             return False
+
+    def separate_metadata_enabled(self):
+        return self.telemetry_spool is not None and config.exporter.metadata_mode == "separate"
+
+    def _metadata_payload(self):
+        if not self.separate_metadata_enabled() or not self.device_info_observed_at or not self.device_info:
+            return None
+        # A cache is never a fresh observation of a replacement/current device.
+        if (not self.identity_serial_observed or self.identity_link_id != self.current_identity_link()
+                or self.identity_serial_observed != self.device_info.get("serial_number")
+                or (os.getenv("EXPECTED_DEVICE_SERIAL")
+                    and self.identity_serial_observed != os.getenv("EXPECTED_DEVICE_SERIAL"))):
+            return None
+        return influxdb_writer.device_info_payload(self.device_info_observed_at,
+                    config.exporter.device_id, config.exporter.site_id, self.device_info)
 
     def _enqueue_spool_point(self, point: TelemetryPoint):
         assert self.telemetry_spool is not None
@@ -907,9 +966,15 @@ class DataCollector:
                           else 'mismatch' if expected_serial and identity['serial_number'] != expected_serial
                           else 'validated' if expected_serial else 'resolved')
         quality = ("no_data" if not self.field_observations else
-                   "complete" if all(self.field_observations.get(k, {}).get("present") for k in TELEMETRY_MAP) else "partial")
+                   "complete" if all(self.field_observations.get(k, {}).get("present")
+                       or self.field_observations.get(k, {}).get("status") in ("not_configured", "intentionally_omitted")
+                       for k in TELEMETRY_MAP) else "partial")
         from alarm_ingest import configuration_state
-        return {"schemaVersion": 1, "alarmInbox": configuration_state(), "collectionQuality": quality,
+        return {"sampling_policy_version": POLICY_VERSION,
+            "configured_pv_inputs": list(config.exporter.configured_pv_inputs),
+            "intentionally_omitted_fields": self.intentionally_omitted_fields,
+            "sampling_mode": self.sampling_mode,
+            "schemaVersion": 1, "alarmInbox": configuration_state(), "collectionQuality": quality,
             "telemetry": "no_data" if self.last_successful_collection_at is None else ("live" if self.is_collection_fresh() else "stale"),
             "collector": self.lifecycle_state if not self.is_running or self.lifecycle_state in ("failed", "stopping") else ("degraded" if missing or not self.is_collection_fresh() or self.consecutive_collection_failures else "running"),
             "modbus": getattr(self.modbus_client, "health_state", "port_open_unverified" if self.modbus_client.is_connected() else "disconnected"),
@@ -928,6 +993,10 @@ class DataCollector:
         if signature == self.last_health_signature and time.monotonic() - self.last_health_at < 300:
             return
         fields = {"schema_version": 1, "collection_quality": dimensions["collectionQuality"], "collector": dimensions["collector"], "modbus": dimensions["modbus"], "clock": dimensions["clock"], "identity": dimensions["identity"], "missing_critical": json.dumps(dimensions["missingCriticalFields"]), "last_collection_at": dimensions["sourceTime"] or "no_data"}
+        fields.update(sampling_policy_version=POLICY_VERSION,
+                      configured_pv_inputs=json.dumps(list(config.exporter.configured_pv_inputs)),
+                      intentionally_omitted_fields=json.dumps(self.intentionally_omitted_fields),
+                      sampling_mode=self.sampling_mode)
         fields.update(identity_validation=dimensions["identityValidation"], identity_provenance=dimensions["identityProvenance"], identity_observed_at=dimensions["identityObservedAt"])
         fields.update(self.telemetry_spool.stats())
         fields = {k: v for k, v in fields.items() if v is not None}

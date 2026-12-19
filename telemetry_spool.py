@@ -134,7 +134,7 @@ class TelemetrySpool:
             self.conn.execute("ROLLBACK")
             raise
 
-    def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any], alarm_observations=None):
+    def enqueue_collection(self, points: Iterable[Dict[str, Any]], alarm_snapshot: Dict[str, Any], alarm_observations=None, metadata=None):
         # Maintenance must also progress when the cloud is healthy and the queue
         # is empty, or an old identity ledger alone can lock out collection.
         self.cleanup_identities()
@@ -143,6 +143,17 @@ class TelemetrySpool:
             with self.transaction():
                 for point in points:
                     self.enqueue(**point)
+                if metadata is not None:
+                    state = self.get_state(metadata["state_key"])
+                    if not state or state.get("fingerprint") != metadata["fingerprint"]:
+                        self.enqueue(**metadata["point"])
+                        self.set_state(metadata["state_key"], {
+                            "fingerprint": metadata["fingerprint"],
+                            "source_ts": metadata["point"]["source_ts"].isoformat(),
+                            "fields": metadata["point"]["fields"],
+                            "tags": metadata["point"]["tags"],
+                            "line_protocol": metadata["point"]["line_protocol"],
+                        })
                 self.set_state("last_alarm_snapshot", alarm_snapshot)
                 from data_collector import ALARM_TRANSITION_FIELDS
                 known = sorted(k for k in ALARM_TRANSITION_FIELDS if alarm_snapshot.get(k) is not None)
